@@ -3,7 +3,7 @@
  */
 
 /*jslint indent: 4, maxerr: 50, passfail: false, browser: true, regexp: true, plusplus: true */
-/*global $, FileReader, obj_info:true, cat_name:true, perk:true*/
+/*global FileReader, obj_info:true, cat_name:true, perk:true*/
 
 window.onload = function () {
 	"use strict";
@@ -14,8 +14,67 @@ window.onload = function () {
 		return;
 	}
 
+	// Minimal DOM helpers (replacing jQuery)
+	function $id(id) {
+		return document.getElementById(id);
+	}
+	function show(el) {
+		if (el) { el.style.display = 'block'; }
+	}
+	function hide(el) {
+		if (el) { el.style.display = 'none'; }
+	}
+	function each(list, fn) {
+		Array.prototype.forEach.call(list, fn);
+	}
+	function isVisible(el) {
+		return el.style.display !== 'none';
+	}
+	// Text/HTML of the first descendant matching a selector ('' / undefined if none), like jQuery's .text() / .html()
+	function firstText(root, sel) {
+		var n = root.querySelector(sel);
+		return n ? n.textContent : '';
+	}
+	function firstHtml(root, sel) {
+		var n = root.querySelector(sel);
+		return n ? n.innerHTML : undefined;
+	}
+	function childNamed(root, tag) {
+		for (var c = root.firstElementChild; c; c = c.nextElementSibling) {
+			if (c.tagName === tag) { return c; }
+		}
+		return null;
+	}
+	function childText(root, tag) {
+		var n = childNamed(root, tag);
+		return n ? n.textContent : '';
+	}
+	function childHtml(root, tag) {
+		var n = childNamed(root, tag);
+		return n ? n.innerHTML : undefined;
+	}
+	function setChecked(name, state) {
+		var el = document.querySelector('input[name="' + name + '"]');
+		if (el) { el.checked = state; }
+	}
+	// Append an <option> list (with optional <optgroup> children) to a <select>
+	function fillSelect(sel, opts) {
+		var frag = document.createDocumentFragment();
+		opts.forEach(function (o) {
+			if (o.children) {
+				var g = document.createElement('optgroup');
+				g.label = o.text;
+				o.children.forEach(function (c) { g.appendChild(new Option(c.text, c.id)); });
+				frag.appendChild(g);
+			} else {
+				frag.appendChild(new Option(o.text, o.id));
+			}
+		});
+		sel.appendChild(frag);
+	}
+
 	// Show input field immediately
-	$('#input-container').show();
+	show($id('input-container'));
 
 	// Utility functions
 	function htmlDecode(s) {
@@ -45,7 +104,7 @@ window.onload = function () {
 
 	function isValidFarmhand(player) {
 		// Currently using a blank userID field to determine that a farmhand slot is empty
-		if ($(player).children('userID').text() === '') {
+		if (childText(player, 'userID') === '') {
 			return false;
 		}
 		return true;
@@ -128,12 +187,12 @@ window.onload = function () {
 				},
 			i,
 			n,
-			ns_prefix = ($(xmlDoc).find('SaveGame[xmlns\\:xsi]').length > 0) ? 'xsi': 'p3';;
+			ns_prefix = xmlDoc.documentElement.hasAttribute('xmlns:xsi') ? 'xsi' : 'p3';
 
 		// Debug output; delete later
 		var out = "<h3>Debug Output</h3>";		
 			
-		// Defining helper functions here in order to have access to our object arrays, particularly the jQuery each handler.	
+		// Defining helper functions here in order to have access to our object arrays, particularly the item handler.
 		function byPoints(a, b) {
 			// sort helper function
 			return b.pts - a.pts || b.price - a.price;
@@ -181,23 +240,32 @@ window.onload = function () {
 			}
 		}
 		
-		function parseObject(index, e) {
-			// the .each() handler
+		function parseObject(e) {
+			// the per-item handler
 			var o = Object.assign({}, blank_item);
-			o.name = $(e).find('name').html();
-			o.dname = $(e).find('DisplayName').html();
-			o.price = Number($(e).find('price').text());
-			o.id = Number($(e).find('parentSheetIndex').text());
-			o.real_cat = Number($(e).find('category').text());
+			o.name = firstHtml(e, 'name');
+			o.dname = firstHtml(e, 'DisplayName');
+			o.price = Number(firstText(e, 'price'));
+			o.id = Number(firstText(e, 'parentSheetIndex'));
+			o.real_cat = Number(firstText(e, 'category'));
 			if (cat_translate.hasOwnProperty(o.real_cat)) { o.fair_cat = cat_translate[o.real_cat]; }
-			o.qual = Number($(e).find('quality').text());
-			o.stack = Number($(e).find('Stack').text());
+			o.qual = Number(firstText(e, 'quality'));
+			o.stack = Number(firstText(e, 'Stack'));
 			o.loc = loc;
 			o.pts = calculateItemScore(o);
-			o.ppsi = Number($(e).find('preservedParentSheetIndex').text());
+			o.ppsi = Number(firstText(e, 'preservedParentSheetIndex'));
 			sortItem(o);
 			out += printObject(o);
-		}		
+		}
+
+		// Roe in 1.4 is a 'ColoredObject' instead of just an 'Object', so we handle both types.
+		function parseContainer(c) {
+			['Object', 'ColoredObject'].forEach(function (type) {
+				each(c.getElementsByTagName('Item'), function (e) {
+					if (e.getAttribute(ns_prefix + ':type') === type) { parseObject(e); }
+				});
+			});
+		}
 
 		// Perks & Events
 		// First clear any manually-entered values.
@@ -208,31 +276,31 @@ window.onload = function () {
 				perk[i] = false;
 			}
 		}
-		$("#profit_margin").val("0.00");
-		$('input.perk').prop('checked', false);
+		$id('profit_margin').value = "0.00";
+		each(document.querySelectorAll('input.perk'), function (e) { e.checked = false; });
 			
 		// Now set perks based on save; all farmhands are counted
-		n = Number($(xmlDoc).find('player > difficultyModifier').first().text());
+		n = Number(firstText(xmlDoc, 'player > difficultyModifier'));
 		if (typeof(n) === 'undefined' || n === 0) {
 			n = 1;
 		}
 		perk.DifficultyModifier = n;
-		$("#profit_margin").val(n.toFixed(2));
+		$id('profit_margin').value = n.toFixed(2);
 		
-		$(xmlDoc).find('professions > int').each(function() {
-			n = Number($(this).text());
+		each(xmlDoc.querySelectorAll('professions > int'), function (e) {
+			n = Number(e.textContent);
 			if (!perk[professions[n]]) {
 				perk[professions[n]] = true;
-				$('input[name="perk_'+n+'"]').prop('checked', true);
+				setChecked('perk_' + n, true);
 			}
 		});
 
-		$(xmlDoc).find('eventsSeen > int').each(function() {
-			n = Number($(this).text());
+		each(xmlDoc.querySelectorAll('eventsSeen > int'), function (e) {
+			n = Number(e.textContent);
 			if (n === 2120303 || n === 3910979) {
 				if (!perk[events[n]]) {
 					perk[events[n]] = true;
-					$('input[name="event_'+n+'"]').prop('checked', true);
+					setChecked('event_' + n, true);
 				}
 			}
 		});
@@ -248,30 +316,28 @@ window.onload = function () {
 
 		
 		// Main player inventory
-		container = $(xmlDoc).find('player');
-		loc = $(container).find('name').html() + "'s Inventory";
+		container = xmlDoc.querySelector('player');
+		loc = firstHtml(container, 'name') + "'s Inventory";
 		out += "<h4>" + loc + "</h4>";
-		// Roe in 1.4 is a 'ColoredObject' instead of just an 'Object'. There is probably a way
-		// to search for both types at the same time, but for now we do separate searches for each.
-		$(container).find("Item[" + ns_prefix + "\\:type='Object']").each(parseObject);
-		$(container).find("Item[" + ns_prefix + "\\:type='ColoredObject']").each(parseObject);
+		parseContainer(container);
 		
 		// Farmhand inventories
-		$(xmlDoc).find('farmhand').each(function() {
-			if (isValidFarmhand(this)) {
-				container = this;
-				loc = $(container).find('name').html() + "'s Inventory";
+		each(xmlDoc.querySelectorAll('farmhand'), function (hand) {
+			if (isValidFarmhand(hand)) {
+				container = hand;
+				loc = firstHtml(container, 'name') + "'s Inventory";
 				out += "<h4>" + loc + "</h4>";
-				$(container).find("Item[" + ns_prefix + "\\:type='Object']").each(parseObject);	
-				$(container).find("Item[" + ns_prefix + "\\:type='ColoredObject']").each(parseObject);	
+				parseContainer(container);
 			}
 		});
 		
 		// Chests and other storage
-		$(xmlDoc).find('playerChest').each(function() {
-			var locName = $(this).parents("GameLocation").children("name").html(),
-				bldgName = $(this).parents("Building").children("buildingType").html();
-			if ($(this).text() === "true" || $(this).parent().prop("tagName") === 'heldObject') {
+		each(xmlDoc.querySelectorAll('playerChest'), function (chest) {
+			var gameLoc = chest.closest('GameLocation'),
+				bldg = chest.closest('Building'),
+				locName = gameLoc ? childHtml(gameLoc, 'name') : undefined,
+				bldgName = bldg ? childHtml(bldg, 'buildingType') : undefined;
+			if (chest.textContent === "true" || chest.parentNode.tagName === 'heldObject') {
 				var name,
 					color;
 				if (typeof(locName) === "undefined") {
@@ -284,15 +350,15 @@ window.onload = function () {
 				} else {
 					bldgName = " in " + bldgName;
 				}
-				container = $(this).parent();
-				if ($(container).prop("tagName") === 'fridge') {
+				container = chest.parentNode;
+				if (container.tagName === 'fridge') {
 					name = "Fridge";
-				} else if ($(container).parent().find("name").html() === "Auto-Grabber") {
+				} else if (firstHtml(container.parentNode, 'name') === "Auto-Grabber") {
 					name = "Auto-Grabber";
-				} else if ($(this).prop("tagName") === 'output') {
+				} else if (chest.tagName === 'output') {
 					name = "Output Bin";
 				} else {
-					name = $(container).find("name").html();
+					name = firstHtml(container, 'name');
 					if (name !== "Chest") {
 						// Named chest, probably from a mod
 						// Ignore if a CFR machine
@@ -304,23 +370,22 @@ window.onload = function () {
 						name = "Chest (" + name + ")";
 					} else {
 						// Alternative naming for chests anywhere using Stardew 1.5 modData
-						$(container).find("modData > item").each(function() {
-							var keyName = $(this).find("key > string").text();
-							if (typeof(keyName) !== "undefined" && keyName === "Pathoschild.ChestsAnywhere/Name") {
-								var theName = $(this).find("value > string").html();
+						each(container.querySelectorAll("modData > item"), function (item) {
+							var keyName = firstText(item, "key > string");
+							if (keyName === "Pathoschild.ChestsAnywhere/Name") {
+								var theName = firstHtml(item, "value > string");
 								name = "Chest (" + theName + ")";
 							}
 						});
 					}
-					color = $(container).find('playerChoiceColor PackedValue').text();
+					color = firstText(container, 'playerChoiceColor PackedValue');
 					if (packedColor.hasOwnProperty(color)) {
 						name = packedColor[color] + " " + name;
 					}	
 				}
 				loc = name + bldgName + locName;
 				out += "<h4>" + loc + "</h4>";
-				$(container).find("Item[" + ns_prefix + "\\:type='Object']").each(parseObject);
-				$(container).find("Item[" + ns_prefix + "\\:type='ColoredObject']").each(parseObject);
+				parseContainer(container);
 			}
 		});
 
@@ -337,7 +402,7 @@ window.onload = function () {
 		extra.sort(byPoints);
 		var modItems = [];
 		for (i = 0; i < 9; i++) {
-			$('#item_' + (i+1) + '_qual').val(extra[i].qual).trigger('change.select2');
+			$id('item_' + (i+1) + '_qual').value = extra[i].qual;
 			var thisID = extra[i].id;
 			if (artisanIDs.includes(thisID) && extra[i].ppsi > 0) {
 				thisID = thisID + '_' + extra[i].ppsi;
@@ -349,17 +414,17 @@ window.onload = function () {
 				modItems.push(thisID);
 			}
 			if (modItems.includes(thisID)) {
-				// Step two is to add it to the current select2 option list. These steps are separated to handle stacks
+				// Step two is to add it to the current item <select>. These steps are separated to handle stacks
 				var newOption = new Option(obj_info[thisID].name, thisID, true, true);
-				$('#item_' + (i+1) + '_name').append(newOption).trigger('change.select2');
-				$('#item_' + (i+1) + '_dname').val(obj_info[thisID].name);
+				$id('item_' + (i+1) + '_name').appendChild(newOption);
+				$id('item_' + (i+1) + '_dname').value = obj_info[thisID].name;
 			} else {
-				$('#item_' + (i+1) + '_name').val(thisID).trigger('change.select2');
-				$('#item_' + (i+1) + '_dname').val(extra[i].dname);
+				$id('item_' + (i+1) + '_name').value = thisID;
+				$id('item_' + (i+1) + '_dname').value = extra[i].dname;
 			}
-			$('#item_' + (i+1) + '_pts').val(((extra[i].sort_bonus) ? extra[i].pts - 5 : extra[i].pts) + " pts");
-			$('#item_' + (i+1) + '_cat').val(cat_name[extra[i].fair_cat]);
-			$('#item_' + (i+1) + '_loc').val(htmlDecode(extra[i].loc));
+			$id('item_' + (i+1) + '_pts').value = ((extra[i].sort_bonus) ? extra[i].pts - 5 : extra[i].pts) + " pts";
+			$id('item_' + (i+1) + '_cat').value = cat_name[extra[i].fair_cat];
+			$id('item_' + (i+1) + '_loc').value = htmlDecode(extra[i].loc);
 		}
 		calculateScore(false);
 
@@ -370,7 +435,7 @@ window.onload = function () {
 			out += "<li> Quality:" + extra[i].qual + " ID:" + extra[i].id + " DName:" + extra[i].dname + " pts:" + extra[i].pts + " bonus:" + extra[i].sort_bonus + " cat:" + cat_name[extra[i].fair_cat] + " (" + extra[i].fair_cat + ") loc:" + htmlDecode(extra[i].loc) + "</li>";
 		}
 		out += "</ol>";
-		$("#debug").html(out);
+		$id("debug").innerHTML = out;
 		// */
 	}
 
@@ -380,9 +445,7 @@ window.onload = function () {
 			prog = document.getElementById('progress');
 
 		prog.value = 0;
-		//$('#output-container').hide();
-		$('#progress-container').show();
-		//$('#changelog').hide();
+		show($id('progress-container'));
 		reader.onloadstart = function () {
 			prog.value = 20;
 		};
@@ -393,12 +456,17 @@ window.onload = function () {
 			}
 		};
 		reader.onload = function (e) {
-			var xmlDoc = $.parseXML(e.target.result);
+			var xmlDoc = new DOMParser().parseFromString(e.target.result, 'text/xml');
 
+			if (xmlDoc.getElementsByTagName('parsererror').length > 0) {
+				hide($id('progress-container'));
+				window.alert('Could not parse this file as a Stardew Valley save. Please select the full save file (not SaveGameInfo).');
+				return;
+			}
 			parseFile(xmlDoc);
 			prog.value = 100;
-			$('#output-container').show();
-			$('#progress-container').hide();
+			show($id('output-container'));
+			hide($id('progress-container'));
 		};
 		reader.readAsText(file);
 	}
@@ -406,12 +474,12 @@ window.onload = function () {
 
 	function toggleVisible(evt) {
 		var t = evt.target;
-		if ($(t).next().is(':visible')) {
-			$(t).next().hide();
-			$(t).html("Show");
+		if (isVisible(t.nextElementSibling)) {
+			hide(t.nextElementSibling);
+			t.innerHTML = "Show";
 		} else {
-			$(t).next().show();
-			$(t).html("Hide");
+			show(t.nextElementSibling);
+			t.innerHTML = "Hide";
 		}
 	}
 	
@@ -469,25 +537,25 @@ window.onload = function () {
 	
 	function refreshPerks(evt) {
 		var t = evt.target;
-		perk[$(t).val()] = $(t).prop('checked');
+		perk[t.value] = t.checked;
 		// Enforcing prereqs
-		if ($(t).val() === 'Fisher' && $(t).prop('checked') === false) {
-			$('input[name="perk_8"]').prop('checked', false);
+		if (t.value === 'Fisher' && t.checked === false) {
+			setChecked('perk_8', false);
 			perk.Angler = false;
-		} else if ($(t).val() === 'Angler' && $(t).prop('checked') === true) {
-			$('input[name="perk_6"]').prop('checked', true);
+		} else if (t.value === 'Angler' && t.checked === true) {
+			setChecked('perk_6', true);
 			perk.Fisher = true;
-		} else if  ($(t).val() === 'Forester' && $(t).prop('checked') === false) {
-			$('input[name="perk_15"]').prop('checked', false);
+		} else if  (t.value === 'Forester' && t.checked === false) {
+			setChecked('perk_15', false);
 			perk.Tapper = false;
-		} else if  ($(t).val() === 'Tapper' && $(t).prop('checked') === true) {
-			$('input[name="perk_12"]').prop('checked', true);
+		} else if  (t.value === 'Tapper' && t.checked === true) {
+			setChecked('perk_12', true);
 			perk.Forester = true;
-		} else if  ($(t).val() === 'Tiller' && $(t).prop('checked') === false) {
-			$('input[name="perk_4"]').prop('checked', false);
+		} else if  (t.value === 'Tiller' && t.checked === false) {
+			setChecked('perk_4', false);
 			perk.Artisan = false;
-		} else if  ($(t).val() === 'Artisan' && $(t).prop('checked') === true) {
-			$('input[name="perk_1"]').prop('checked', true);
+		} else if  (t.value === 'Artisan' && t.checked === true) {
+			setChecked('perk_1', true);
 			perk.Tiller = true;
 		} 
 		calculateScore(true);
@@ -495,39 +563,39 @@ window.onload = function () {
 
 	function changeProfitMargin(evt) {
 		var t = evt.target;
-		var n = Number($(t).val());
+		var n = Number(t.value);
 		if (n < 0) {
 			n = 0;
 		} else if (n > 1) {
 			n = 1;
 		}
 		perk.DifficultyModifier = n;
-		$(t).val(n.toFixed(2));
+		t.value = n.toFixed(2);
 		calculateScore(true);
 	}
 
 	function refreshItem(evt) {
 		var t = evt.target,
 			re = /^item_(\d+)_/,
-			n = re.exec($(t).attr('id'));
+			n = re.exec(t.id);
 		if (typeof(n) !== "undefined") {
-			var sid = $("#item_" + n[1] + "_name").val(),
-				qual = Number($("#item_" + n[1] + "_qual").val()),
+			var sid = $id("item_" + n[1] + "_name").value,
+				qual = Number($id("item_" + n[1] + "_qual").value),
 				pts = 0,
 				fair_cat = 8;
 			if (sid === 'none') {
 				// No item, so reset category, points & location
-				$("#item_" + n[1] + "_cat").val("(No Category)");
-				$("#item_" + n[1] + "_pts").val("0 pts");
-				$("#item_" + n[1] + "_loc").val("(Location info if analyzing a save)");
+				$id("item_" + n[1] + "_cat").value = "(No Category)";
+				$id("item_" + n[1] + "_pts").value = "0 pts";
+				$id("item_" + n[1] + "_loc").value = "(Location info if analyzing a save)";
 			} else {
 				if (obj_info.hasOwnProperty(sid)) {
 					fair_cat = obj_info[sid].fair_cat;
 				}
-				$("#item_" + n[1] + "_cat").val(cat_name[fair_cat]);
+				$id("item_" + n[1] + "_cat").value = cat_name[fair_cat];
 				pts = calculateItemScore({ 'id': sid, 'price': obj_info[sid].price, 'real_cat': obj_info[sid].real_cat, 'qual': qual });
-				$("#item_" + n[1] + "_pts").val(pts + " pts");
-				$("#item_" + n[1] + "_loc").val("(Manual item selection)");
+				$id("item_" + n[1] + "_pts").value = pts + " pts";
+				$id("item_" + n[1] + "_loc").value = "(Manual item selection)";
 			}
 		}
 		calculateScore(false);
@@ -557,8 +625,8 @@ window.onload = function () {
 			output = '<table class="output"><thead><tr><th class="details" colspan="2">Scoring Details</th><th class="score">Points</th></thead><tbody>';
 		for (var i = 1; i < 10; i++) {
 			var this_score = 0,
-				qual = Number($("#item_"+i+"_qual").val()),
-				sid = $("#item_"+i+"_name").val(),
+				qual = Number($id("item_"+i+"_qual").value),
+				sid = $id("item_"+i+"_name").value,
 				dname = "Unknown mod item",
 				cat = 8,
 				price = 0,
@@ -573,12 +641,12 @@ window.onload = function () {
 					real_cat = obj_info[sid].real_cat;
 					dname = wikify(sid);
 				} else {
-					if ($("#item_"+i+"_dname").val() !== '') {
-						dname = $("#item_"+i+"_dname").val();
+					if ($id("item_"+i+"_dname").value !== '') {
+						dname = $id("item_"+i+"_dname").value;
 					}
 					// Determining category for mod items since they are not in obj_info
 					for (var j=0; j < 9; j++) {
-						if ($("#item_"+i+"_cat").val() === cat_name[j]) {
+						if ($id("item_"+i+"_cat").value === cat_name[j]) {
 							cat = j;
 							break;
 						}
@@ -588,10 +656,10 @@ window.onload = function () {
 					cat_seen[cat] = 1;
 				}
 				if (forceItemScores) {
-					$("#item_"+i+"_pts").val(calculateItemScore({ 'id': sid, 'price': price, 'real_cat': real_cat, 'qual': qual }) + " pts");
+					$id("item_"+i+"_pts").value = calculateItemScore({ 'id': sid, 'price': price, 'real_cat': real_cat, 'qual': qual }) + " pts";
 				}
 				var re = /^(\d+) /,
-					n = re.exec($("#item_"+i+"_pts").val());
+					n = re.exec($id("item_"+i+"_pts").value);
 				if (typeof(n) !== "undefined") {
 					this_score = Number(n[1]);
 				}
@@ -628,13 +696,14 @@ window.onload = function () {
 		}
 		summary += "</p>";
 		
-		$("#score_summary").html(summary);
-		$("#score_summary").append(output).show();
+		var summaryEl = $id("score_summary");
+		summaryEl.innerHTML = summary + output;
+		show(summaryEl);
 	}
 	
-	$( document ).ready(function() {
-		var container = ('#item_entry');
-		$(container).append('<h3 class="form_header">Items</h3>');
+	function init() {
+		var container = $id('item_entry');
+		container.insertAdjacentHTML('beforeend', '<h3 class="form_header">Items</h3>');
 		
 		for (var i = 1; i < 10; i++ ) {
 			var stuff = '<fieldset id="item_' + i + 'set"><legend>Item ' + i + '</legend>';
@@ -644,7 +713,7 @@ window.onload = function () {
 			stuff += ' <input type="text" class="category" id="item_' + i + '_cat" value="(No Category)">';
 			stuff += ' <input type="text" class="item_pts" id="item_' + i + '_pts" value="0 pts">';
 			stuff += ' <input type="text" class="location" id="item_' + i + '_loc" value="(Location info if analyzing a save)"></fieldset>';
-			$(container).append(stuff);
+			container.insertAdjacentHTML('beforeend', stuff);
 		}
 		
 		// Paste data structure here
@@ -1498,20 +1567,18 @@ window.onload = function () {
 			{ id: 4, text: 'Iridium' },
 			];
 
-		$('.quality').select2({ data: qual });
-		$('.item').select2({ data: data });
-		$("select").change(refreshItem);
-		$("#profit_margin").change(changeProfitMargin);
-		$("input[type='checkbox']").change(refreshPerks);
-		$('.category').prop("disabled", true);
-		$('.item_pts').prop("disabled", true);
-		$('.location').prop("disabled", true);
+		each(document.querySelectorAll('select.quality'), function (e) { fillSelect(e, qual); });
+		each(document.querySelectorAll('select.item'), function (e) { fillSelect(e, data); });
+		each(document.querySelectorAll('select'), function (e) { e.addEventListener('change', refreshItem); });
+		$id("profit_margin").addEventListener('change', changeProfitMargin);
+		each(document.querySelectorAll("input[type='checkbox']"), function (e) { e.addEventListener('change', refreshPerks); });
+		each(document.querySelectorAll('.category, .item_pts, .location'), function (e) { e.disabled = true; });
 
-		$('.collapsible').each(function() {
-			$(this).children('button').click(toggleVisible);
-		});
+		each(document.querySelectorAll('.collapsible > button'), function (e) { e.addEventListener('click', toggleVisible); });
+	}
 
-	});
+	// window.onload fires after the DOM is ready, so we can initialize directly.
+	init();
 };
 
 perk = {
