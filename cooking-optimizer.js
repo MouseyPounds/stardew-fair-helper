@@ -178,10 +178,24 @@ window.onload = function () {
 		return o;
 	}
 
+	// Items in the save that at least one learned recipe can use, directly or
+	// through a category slot ("any fish", "any egg", ...).
+	function usableIngredientCount() {
+		var recipes = knownRecipes(), objects = cookObjects(), direct = {}, cats = {};
+		Object.keys(recipes).forEach(function (name) {
+			Object.keys(recipes[name].ingredients).forEach(function (ing) {
+				if (Number(ing) < 0) { cats[ing] = true; } else { direct[ing] = true; }
+			});
+		});
+		return Object.keys(cook_stock).filter(function (id) {
+			return direct[id] || (objects[id] && cats[String(objects[id].real_cat)]);
+		}).length;
+	}
+
 	function showCooking() {
 		var n = Object.keys(knownRecipes()).length;
-		$id('cooking_info').innerHTML = 'Found <b>' + n + '</b> learned recipes and <b>' + Object.keys(cook_stock).length +
-			'</b> kinds of items.';
+		$id('cooking_info').innerHTML = 'Found <b>' + n + '</b> learned recipes and <b>' + usableIngredientCount() +
+			'</b> ingredients you own.';
 		$id('cooking_result').innerHTML = '';
 		cooking_has_run = false;
 		$id('cooking_button').disabled = false;
