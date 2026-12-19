@@ -182,7 +182,8 @@ th.score {
 #cooking_result a { text-decoration: none; }
 #cooking_result a:hover { text-decoration: underline; }
 
-.cooking_controls { display: flex; align-items: center; gap: 12px; }
+.cooking_controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+#target_amount { width: 6em; }
 .cooking_controls label { white-space: nowrap; }
 #cooking_result table.ledger { margin: 4px 0 12px; font-variant-numeric: tabular-nums; }
 #cooking_result .ledger td { padding: 1px 8px; border: none; background: none; }

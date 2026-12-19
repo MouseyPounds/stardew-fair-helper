@@ -18,7 +18,11 @@
  *   objects: obj_info merged with extra_objects, { "194": { name: "Fried Egg", price: 35, real_cat: -7 }, ... }
  *   stock:   { "176": { "0": 10, "2": 3 }, ... }   item id -> quality (0 normal, 1 silver, 2 gold, 4 iridium) -> amount owned
  *   options: { countIngredientCost: bool,   include the ingredient cost term in the objective
- *              professions: [ids] }          saved profession ids; they raise what ingredients would sell for
+ *              professions: [ids],           saved profession ids; they raise what ingredients would sell for
+ *              target: number,               optional; instead of maximizing, reach at least this much (profit when
+ *                                            countIngredientCost, else sales) while minimizing targetMetric
+ *              targetMetric: 'dishes' | 'items' | 'cost' }   dishes cooked / ingredient items used / what they would sell for
+ * If the target is above the maximum, the best plan is returned with unreachable = true.
  * Every ingredient use is a variable per (item, quality), so the solver decides which quality to spend. The game lets
  * you do this too: items held in the bag are used before the fridge or chests.
  * Output: { countIngredientCost, revenue, ingredientValue, net, plan: [{ name, count, price, ingredients: { id: amount } }],
@@ -71,15 +75,18 @@ var RecipeOptimizer = (function () {
 		return (coef < 0 ? '- ' : '+ ') + Math.abs(coef) + ' ' + name;
 	}
 
-	function buildLP(recipes, objects, stock, countCost, profs) {
-		var vars = [],       // { name, kind: 'recipe'|'use', recipe, item, quality }
+	// goal (optional): { target, metric } turns the model into "reach at least `target` with as little `metric` as
+	// possible": the objective above becomes a constraint (>= target) and the minimized quantity is the number of dishes
+	// cooked ('dishes'), the number of ingredient items used ('items') or what those items would sell for ('cost').
+	function buildLP(recipes, objects, stock, countCost, profs, goal) {
+		var vars = [],       // { name, kind: 'recipe'|'use', recipe, item, quality, price }
 			obj = [],        // objective terms
 			rows = [],       // constraint strings
 			supply = {},     // "item|quality" -> { amount, terms: [ "1 name" ] }
 			n = 0;
-		function newVar(kind, recipe, item, quality) {
+		function newVar(kind, recipe, item, quality, price) {
 			var v = 'v' + (n++);
-			vars.push({ name: v, kind: kind, recipe: recipe, item: item, quality: quality });
+			vars.push({ name: v, kind: kind, recipe: recipe, item: item, quality: quality, price: price || 0 });
 			return v;
 		}
 		function candidates(ing) {
@@ -99,12 +106,13 @@ var RecipeOptimizer = (function () {
 				candidates(ing).forEach(function (item) {
 					Object.keys(stock[item]).forEach(function (q) {
 						if (!(stock[item][q] > 0)) { return; }
-						var y = newVar('use', rname, item, Number(q)),
+						var price = unitPrice(objects, item, Number(q), profs),
+							y = newVar('use', rname, item, Number(q), price),
 							key = item + '|' + q;
 						terms.push('+ 1 ' + y);
 						supply[key] = supply[key] || { amount: stock[item][q], terms: [] };
 						supply[key].terms.push('1 ' + y);
-						if (countCost) { obj.push(term(-unitPrice(objects, item, Number(q), profs), y)); }
+						if (countCost) { obj.push(term(-price, y)); }
 					});
 				});
 				rows.push(terms.join(' ') + ' - ' + r.ingredients[ing] + ' ' + x + ' = 0');
@@ -114,7 +122,29 @@ var RecipeOptimizer = (function () {
 		Object.keys(supply).forEach(function (key) {
 			rows.push(supply[key].terms.join(' + ') + ' <= ' + supply[key].amount);
 		});
-		var lp = 'Maximize\n obj: ' + obj.join(' ') + '\nSubject To\n';
+		var lp;
+		if (goal && vars.length > 0) {
+			// Minimize the chosen quantity (stage 1: goal.cap unset). Stage 2 pins that quantity at its minimum (goal.cap) and
+			// minimizes a tiebreak instead: ingredient cost, or the item count when the chosen quantity is the cost. Two small
+			// solves are far faster than one solve with the two quantities merged by weights.
+			var primaryTerms = [], tieTerms = [];
+			vars.forEach(function (v) {
+				var primary = goal.metric === 'dishes' ? (v.kind === 'recipe' ? 1 : 0) :
+						goal.metric === 'items' ? (v.kind === 'use' ? 1 : 0) : (v.kind === 'use' ? v.price : 0),
+					tie = v.kind === 'use' ? (goal.metric === 'cost' ? 1 : v.price) : 0;
+				if (primary) { primaryTerms.push(term(primary, v.name)); }
+				if (tie) { tieTerms.push(term(tie, v.name)); }
+			});
+			rows.push(obj.join(' ') + ' >= ' + goal.target);
+			var min = primaryTerms;
+			if (goal.cap != null) {
+				if (primaryTerms.length) { rows.push(primaryTerms.join(' ') + ' <= ' + goal.cap); }
+				min = tieTerms;
+			}
+			lp = 'Minimize\n obj: ' + (min.length ? min.join(' ') : '0 ' + vars[0].name) + '\nSubject To\n';
+		} else {
+			lp = 'Maximize\n obj: ' + obj.join(' ') + '\nSubject To\n';
+		}
 		rows.forEach(function (row, k) { lp += ' c' + k + ': ' + row.replace(/^\s*\+ /, '') + '\n'; });
 		// Non-negativity of every count (the default lower bound is 0; stated explicitly for clarity)
 		lp += 'Bounds\n';
@@ -129,10 +159,33 @@ var RecipeOptimizer = (function () {
 			profs = {},
 			empty = { countIngredientCost: countCost, revenue: 0, ingredientValue: 0, net: 0, plan: [], used: {}, usedByQuality: {} };
 		(options.professions || []).forEach(function (p) { profs[p] = true; });
-		var model = buildLP(recipes, objects, stock, countCost, profs);
+		var target = options.target > 0 ? Number(options.target) : null,
+			goal = target ? { target: target, metric: options.targetMetric || 'dishes' } : null,
+			model = buildLP(recipes, objects, stock, countCost, profs, goal);
+		empty.target = target;
+		empty.metric = goal ? goal.metric : null;
+		empty.unreachable = !!target;
 		if (model.vars.length === 0) { return Promise.resolve(empty); }
 		return loadHighs().then(function (highs) {
-			var sol = highs.solve(model.lp, { output_flag: false });
+			var sol, unreachable = false;
+			if (goal) {
+				// stage 1: the smallest possible value of the chosen quantity (integer data, so a gap below 1 is exact)
+				sol = highs.solve(model.lp, { output_flag: false, mip_abs_gap: 0.99, mip_rel_gap: 0, time_limit: 30 });
+				if (/infeasible/i.test(sol.Status)) {
+					// target above what is possible: fall back to the best plan
+					unreachable = true;
+					model = buildLP(recipes, objects, stock, countCost, profs, null);
+					sol = highs.solve(model.lp, { output_flag: false });
+				} else if (sol.Status === 'Optimal') {
+					// stage 2: keep that minimum and spend the cheapest ingredients; if this takes too long the stage 1 plan stays
+					var model2 = buildLP(recipes, objects, stock, countCost, profs,
+						{ target: goal.target, metric: goal.metric, cap: Math.round(sol.ObjectiveValue) });
+					var sol2 = highs.solve(model2.lp, { output_flag: false, mip_rel_gap: 0.001, time_limit: 10 });
+					if (sol2.Status === 'Optimal') { model = model2; sol = sol2; }
+				}
+			} else {
+				sol = highs.solve(model.lp, { output_flag: false });
+			}
 			if (sol.Status !== 'Optimal') { throw new Error('Solver status: ' + sol.Status); }
 			var plan = [], used = {}, usedByQuality = {}, byRecipe = {}, revenue = 0, ingredientValue = 0;
 			function add(map, id, amount) { map[id] = (map[id] || 0) + amount; }
@@ -157,7 +210,8 @@ var RecipeOptimizer = (function () {
 			});
 			plan.sort(function (a, b) { return b.count * b.price - a.count * a.price; });
 			return { countIngredientCost: countCost, revenue: revenue, ingredientValue: ingredientValue,
-				net: revenue - ingredientValue, plan: plan, used: used, usedByQuality: usedByQuality };
+				net: revenue - ingredientValue, plan: plan, used: used, usedByQuality: usedByQuality,
+				target: target, metric: goal ? goal.metric : null, unreachable: unreachable };
 		});
 	}
 

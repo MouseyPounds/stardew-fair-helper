@@ -225,7 +225,20 @@ window.onload = function () {
 				'<tr class="total"><td></td><td>Profit</td><td class="num"><span class="pts">' + res.net.toLocaleString() + 'g</span></td></tr>' +
 				'</tbody></table>';
 		} else {
-			out = '<p>Best total sales: <span class="pts">' + res.revenue.toLocaleString() + 'g</span></p>';
+			out = '<p>' + (res.target && !res.unreachable ? 'Total sales' : 'Best total sales') + ': <span class="pts">' +
+				res.revenue.toLocaleString() + 'g</span></p>';
+		}
+		if (res.target) {
+			var kind = res.countIngredientCost ? 'profit' : 'sales',
+				dishCount = res.plan.reduce(function (a, p) { return a + p.count; }, 0),
+				itemCount = Object.keys(res.used).reduce(function (a, id) { return a + res.used[id]; }, 0),
+				METRIC = { dishes: 'the fewest dishes cooked', items: 'the fewest ingredients used', cost: 'the lowest ingredient cost' };
+			if (res.unreachable) {
+				out += '<p class="note">A ' + kind + ' of ' + res.target.toLocaleString() + 'g can\'t be reached with these ingredients, so this is the best plan possible.</p>';
+			} else {
+				out += '<p>Reaches the target of ' + res.target.toLocaleString() + 'g ' + kind + ' with ' + METRIC[res.metric] +
+					': <b>' + dishCount.toLocaleString() + '</b> dishes cooked, <b>' + itemCount.toLocaleString() + '</b> ingredients used.</p>';
+			}
 		}
 		if (res.plan.length === 0) {
 			out += '<p>No learned recipe can be made with these ingredients.</p>';
@@ -287,7 +300,9 @@ window.onload = function () {
 		Promise.resolve().then(function () {
 			return RecipeOptimizer.optimize(recipes, objects, cook_qual, {
 				countIngredientCost: $id('count_ingredient_cost').checked,
-				professions: cook_profs
+				professions: cook_profs,
+				target: parseFloat($id('target_amount').value) || null,
+				targetMetric: $id('target_metric').value
 			});
 		}).then(function (res) {
 			renderCooking(res, recipes, objects);
@@ -300,10 +315,20 @@ window.onload = function () {
 		});
 	}
 
-	// Changing the option after a plan is shown re-solves it (a solve takes well under a second)
-	$id('count_ingredient_cost').addEventListener('change', function () {
-		if (!cooking_has_run) { return; }
-		if (cooking_busy) { cooking_again = true; } else { runCooking(); }
+	// The target applies to profit when ingredient cost is counted, otherwise to sales; the "minimize" choice only matters with a target
+	function syncTargetControls() {
+		$id('target_kind').textContent = $id('count_ingredient_cost').checked ? 'profit' : 'sales';
+		$id('target_metric').disabled = !(parseFloat($id('target_amount').value) > 0);
+	}
+	$id('target_amount').addEventListener('input', syncTargetControls);
+
+	// Changing an option after a plan is shown re-solves it (a solve takes well under a second)
+	['count_ingredient_cost', 'target_amount', 'target_metric'].forEach(function (id) {
+		$id(id).addEventListener('change', function () {
+			syncTargetControls();
+			if (!cooking_has_run) { return; }
+			if (cooking_busy) { cooking_again = true; } else { runCooking(); }
+		});
 	});
 
 	$id('file_select').addEventListener('change', handleFileSelect, false);
