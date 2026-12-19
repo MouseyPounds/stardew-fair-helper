@@ -3,7 +3,7 @@
  * decoded once with the `xnb` npm package so the hosted site does not need the game installed.
  * Format per recipe: ingredients { itemId: count } (negative ids are item categories: -4 any fish,
  * -5 any egg, -6 any milk), yieldId / yieldCount, and the raw unlock condition string.
- * Item names, prices and categories come from obj_info in stardew-fair-helper.js; items that only exist
+ * Item names, prices and categories come from obj_info in cooking-optimizer.js; items that only exist
  * in 1.6 (string ids) are listed in extra_objects below.
  * Moss Soup (1.6 only) is not in obj_info; its price (80) was supplied by the user.
  */
@@ -91,8 +91,8 @@ var cooking_recipes = {
 	"Vegetable Stew": { ingredients: { "256": 1, "284": 1 }, yieldId: "200", yieldCount: 1, unlock: "f Caroline 7" },
 };
 
-// Objects that exist only under 1.6 string ids (fair_cat/real_cat follow obj_info conventions)
+// Objects that exist only under 1.6 string ids (fields follow obj_info conventions)
 var extra_objects = {
-	"Moss": { name: "Moss", price: 5, fair_cat: 8, real_cat: -16 },
-	"MossSoup": { name: "Moss Soup", price: 80, fair_cat: 8, real_cat: -7 },
+	"Moss": { name: "Moss", price: 5, real_cat: -16 },
+	"MossSoup": { name: "Moss Soup", price: 80, real_cat: -7 },
 };

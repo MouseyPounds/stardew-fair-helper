@@ -2,8 +2,7 @@
 #
 # array-gen.pl
 #
-# Utility script to create javascript arrays from raw ObjectInformation data
-# https://mouseypounds.github.io/stardew-fair-helper
+# Utility script to create the obj_info javascript lookup from raw ObjectInformation data
 
 use strict;
 use POSIX qw(floor);
@@ -97,7 +96,7 @@ while (<DATA>) {
 		$name .= " (Generic)";
 	}
 	
-	push @js_lookup, qq(\t$id: { name: "$name", price: $price, fair_cat: $category, real_cat: $raw_cat },\n);
+	push @js_lookup, qq(\t$id: { name: "$name", price: $price, real_cat: $raw_cat },\n);
 	$pl_lookup{$id} = { 'name' => $name, 'price' => $price, 'category' => $category};
 	# we need this for honey later
 	if ($raw_cat == -80) {
@@ -121,14 +120,14 @@ foreach my $k (keys %pl_lookup) {
 		my $name = $pl_lookup{$k}{'name'} . " Wine";
 		$pl_lookup{$id} = { 'name' => $name, 'price' => $price, 'category' => 1 };
 		push @{$cat_items{1}}, $id;
-		push @js_lookup, qq(\t"$id": { name: "$name", price: $price, fair_cat: 1, real_cat: -26 },\n);
+		push @js_lookup, qq(\t"$id": { name: "$name", price: $price, real_cat: -26 },\n);
 		# jelly
 		$id  = "344_$k";
 		$price = $pl_lookup{$k}{'price'} * 2 + 50;
 		$name = $pl_lookup{$k}{'name'} . " Jelly";
 		$pl_lookup{$id} = { 'name' => $name, 'price' => $price, 'category' => 1 };
 		push @{$cat_items{1}}, $id;
-		push @js_lookup, qq(\t"$id": { name: "$name", price: $price, fair_cat: 1, real_cat: -26 },\n);
+		push @js_lookup, qq(\t"$id": { name: "$name", price: $price, real_cat: -26 },\n);
 	} elsif ($pl_lookup{$k}{'category'} == 7) { #veg
 		# pickles
 		my $id = "342_$k";
@@ -136,7 +135,7 @@ foreach my $k (keys %pl_lookup) {
 		my $name = "Pickled " . $pl_lookup{$k}{'name'};
 		$pl_lookup{$id} = { 'name' => $name, 'price' => $price, 'category' => 1 };
 		push @{$cat_items{1}}, $id;
-		push @js_lookup, qq(\t"$id": { name: "$name", price: $price, fair_cat: 1, real_cat: -26 },\n);
+		push @js_lookup, qq(\t"$id": { name: "$name", price: $price, real_cat: -26 },\n);
 		# juice; skipping wheat and hops
 		next if ($k == 304 or $k == 262);
 		$id  = "350_$k";
@@ -144,7 +143,7 @@ foreach my $k (keys %pl_lookup) {
 		$name = $pl_lookup{$k}{'name'} . " Juice";
 		$pl_lookup{$id} = { 'name' => $name, 'price' => $price, 'category' => 1 };
 		push @{$cat_items{1}}, $id;
-		push @js_lookup, qq(\t"$id": { name: "$name", price: $price, fair_cat: 1, real_cat: -26 },\n);
+		push @js_lookup, qq(\t"$id": { name: "$name", price: $price, real_cat: -26 },\n);
 	} elsif ($pl_lookup{$k}{'category'} == 3) { #fish
 		# skip the algae types & legendary fish since base game doesn't support them in ponds
 		next if ($k == 152 or $k == 153 or $k == 157 or $k == 159 or $k == 160 or $k == 163 or $k == 682 or $k == 775);
@@ -154,7 +153,7 @@ foreach my $k (keys %pl_lookup) {
 		my $name = $pl_lookup{$k}{'name'} . " Roe";
 		$pl_lookup{$id} = { 'name' => $name, 'price' => $price, 'category' => 8 };
 		push @{$cat_items{8}}, $id;
-		push @js_lookup, qq(\t"$id": { name: "$name", price: $price, fair_cat: 8, real_cat: -23 },\n);
+		push @js_lookup, qq(\t"$id": { name: "$name", price: $price, real_cat: -23 },\n);
 		# aged roe, skipping sturgeon
 		next if ($k == 698);
 		$id  = "447_$k";
@@ -162,7 +161,7 @@ foreach my $k (keys %pl_lookup) {
 		$name = "Aged " . $pl_lookup{$k}{'name'} . " Roe";
 		$pl_lookup{$id} = { 'name' => $name, 'price' => $price, 'category' => 1 };
 		push @{$cat_items{1}}, $id;
-		push @js_lookup, qq(\t"$id": { name: "$name", price: $price, fair_cat: 1, real_cat: -26 },\n);
+		push @js_lookup, qq(\t"$id": { name: "$name", price: $price, real_cat: -26 },\n);
 	} elsif (exists $flowers{$k}) {
 		# honey is no longer hardcoded in 1.4 and we're using a helper function to identify them
 		# in theory, any flower is supported, although some of these may be impossible to create
@@ -171,38 +170,16 @@ foreach my $k (keys %pl_lookup) {
 		my $name = $pl_lookup{$k}{'name'} . " Honey";
 		$pl_lookup{$id} = { 'name' => $name, 'price' => $price, 'category' => 1 };
 		push @{$cat_items{1}}, $id;
-		push @js_lookup, qq(\t"$id": { name: "$name", price: $price, fair_cat: 1, real_cat: -26 },\n);
+		push @js_lookup, qq(\t"$id": { name: "$name", price: $price, real_cat: -26 },\n);
 	}
 }
 
-print "cat_name = [\n";
-foreach my $cn (@cat) {
-	print "\t'$cn',\n";
-}
-print "\t];\n";
-
 print "obj_info = {\n";
-print qq(\t'none': { name: "(No Item)", price: 0, fair_cat: 8, real_cat: 0 },\n);
+print qq(\t'none': { name: "(No Item)", price: 0, real_cat: 0 },\n);
 foreach my $j (@js_lookup) {
 	print "$j";
 }
 print "\t};\n";
-
-print "\t\tvar data = [\n";
-print qq(\t\t\t{ id: 'none', text: '(No Item)' },\n);
-for (my $c = 0; $c < 9; $c++) {
-	my $cid = "cat_" . $c;
-	print "\t\t\t{ id: '$cid', text: '$cat[$c]', children: [\n";
-	foreach my $i ( sort {$pl_lookup{$a}{'name'} cmp $pl_lookup{$b}{'name'} } @{$cat_items{$c}}) {
-		my $id = $i;
-		if ($id =~ /_/) {
-			$id = qq("$i");
-		}
-		print "\t\t\t\t{ id: $id, text:'$pl_lookup{$i}{q(name)}' },\n";
-	}
-	print "\t\t\t]},\n";
-}
-print "\t\t\t];\n";
 
 
 # Object Info dump from game (json)
