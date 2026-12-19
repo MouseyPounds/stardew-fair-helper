@@ -210,12 +210,6 @@ window.onload = function () {
 			return '<svg class="qstar" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path fill="' + info[1] +
 				'" stroke="#5b4a2e" stroke-width="1.2" stroke-linejoin="round" d="M10 1.5l2.6 5.6 6 .7-4.5 4.1 1.2 6L10 14.9 4.7 17.9l1.2-6L1.4 7.8l6-.7z"/></svg> ' + info[0];
 		}
-		// "used / owned" as two cells so the used numbers and the slashes each line up in a column
-		function pair(used, owned, bold) {
-			if (used === null) { return '<td class="qu">&ndash;</td><td class="qo"></td>'; }
-			var u = used.toLocaleString();
-			return '<td class="qu">' + (bold ? '<b>' + u + '</b>' : u) + '</td><td class="qo">/ ' + owned.toLocaleString() + '</td>';
-		}
 		var ingIdx = {}, usedIn = {};
 		Object.keys(res.used).forEach(function (id) { ingIdx[id] = slug('ingredient', objects[id].name, id); usedIn[id] = []; });
 		res.plan.forEach(function (p) {
@@ -246,20 +240,22 @@ window.onload = function () {
 				out += '<tr id="' + p.anchor + '"><td>' + esc(p.name) + '</td><td class="num">' + p.count + '</td><td class="num">' + p.price +
 					'g</td><td class="num">' + (p.count * p.price).toLocaleString() + 'g</td><td class="ings">' + ings + '</td></tr>';
 			});
-			out += '</tbody></table><h3>Ingredients used</h3><table><thead><tr><th rowspan="2">Ingredient</th><th colspan="10" class="grp">Used / owned</th><th rowspan="2">Used in</th></tr><tr>' +
-				QUALITIES.map(function (q) { return '<th colspan="2" class="num">' + qualityHead(q) + '</th>'; }).join('') + '<th colspan="2" class="num">Total</th></tr></thead><tbody>';
+			out += '</tbody></table><h3>Ingredients used</h3><table><thead><tr><th>Ingredient</th>' +
+				QUALITIES.map(function (q) { return '<th class="num">' + qualityHead(q) + '</th>'; }).join('') +
+				'<th class="num">Used</th><th class="num">Left</th><th>Used in</th></tr></thead><tbody>';
 			Object.keys(res.used).sort(function (a, b) {
 				return String(objects[a].name).localeCompare(String(objects[b].name));
 			}).forEach(function (id) {
 				var dishes = usedIn[id].map(function (p) {
 					return '<a href="#' + p.anchor + '">' + esc(p.name) + '</a>';
 				}).join(', ');
-				var owned = cook_qual[id] || {}, byQ = res.usedByQuality[id] || {}, cells = '';
+				var byQ = res.usedByQuality[id] || {}, cells = '';
 				QUALITIES.forEach(function (q) {
-					cells += pair(owned[q] ? (byQ[q] || 0) : null, owned[q] || 0, false);
+					cells += '<td class="num">' + (byQ[q] ? byQ[q].toLocaleString() : '') + '</td>';
 				});
 				out += '<tr id="' + ingIdx[id] + '"><td>' + esc(objects[id].name) + '</td>' + cells +
-					pair(res.used[id], cook_stock[id] || 0, true) + '<td class="ings">' + dishes + '</td></tr>';
+					'<td class="num"><b>' + res.used[id].toLocaleString() + '</b></td><td class="num left">' +
+					((cook_stock[id] || 0) - res.used[id]).toLocaleString() + '</td><td class="ings">' + dishes + '</td></tr>';
 			});
 			out += '</tbody></table>';
 		}
