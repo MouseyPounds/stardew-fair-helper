@@ -34,6 +34,8 @@ Item names and prices (`obj_info` in `cooking-optimizer.js`) come from an older 
 
 There is no build step. Open `index.html` in a browser, or serve the folder (for example `python3 -m http.server`). HiGHS loads from a CDN, so an internet connection is needed.
 
+The site is published with GitHub Pages by `.github/workflows/pages.yml`, which copies only the six site files, so `tests/` and the sample save are never served.
+
 ## Tests
 
 ```bash
