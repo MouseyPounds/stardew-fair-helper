@@ -1,0 +1,14 @@
+{
+  "name": "stardew-cooking-optimizer",
+  "private": true,
+  "description": "Tests for the Stardew Cooking Optimizer. The site itself needs no build or install.",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "test:solver": "node --test tests/solver.test.js",
+    "test:ui": "node --test tests/ui.test.js"
+  },
+  "devDependencies": {
+    "highs": "1.16.0",
+    "jsdom": "^26.0.0"
+  }
+}

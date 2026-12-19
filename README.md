@@ -15,6 +15,15 @@ Ingredient values account for item quality and the Rancher, Tiller, Artisan, Fis
 
 It is plain JavaScript with no build step. Open `index.html` in a browser, or serve the folder (for example `python3 -m http.server`) and load it. HiGHS is loaded from a CDN, so an internet connection is needed.
 
+## Tests
+
+```bash
+npm install
+npm test
+```
+
+The tests cover the solver (hand-worked cases, edge cases, brute-force cross-checks) and the page itself (every option combination, accuracy, run time and the automatic re-run) using the real sample save in `tests/fixtures/`.
+
 ## Acknowledgements
 
 This project was built on top of [Stardew Fair Helper](https://github.com/MouseyPounds/stardew-fair-helper) by MouseyPounds (MIT licensed; see `LICENSE`). Stardew Valley is developed by ConcernedApe.

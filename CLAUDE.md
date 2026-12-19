@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 This repo is the **Stardew Cooking Optimizer**: a static, client-side web app that reads a Stardew Valley save file and finds the cooking plan with the highest gain over selling the ingredients raw (dish sell prices minus the sell value of the ingredients used), solved as an integer linear program with HiGHS.
 
-There is no build system, package manager, linter config, or test suite. The app uses plain JavaScript with no libraries. The one third-party dependency is HiGHS (`highs` on npm, WASM), loaded from jsDelivr in `index.html` for the Cooking Optimizer.
+The site has no build system, linter config or runtime dependencies; it uses plain JavaScript with no libraries. `package.json` exists only for the tests (see Tests). The one third-party dependency is HiGHS (`highs` on npm, WASM), loaded from jsDelivr in `index.html` for the Cooking Optimizer.
 
 ## Running
 
@@ -22,6 +22,16 @@ Open `index.html` directly in a browser, or serve the folder (e.g. `python3 -m h
 - `recipe-data.js` — `cooking_recipes` (81 recipes decoded once from the game's `Data/CookingRecipes.xnb`, Stardew 1.6.15, with the `xnb` npm package) and `extra_objects` (1.6 string-id items). Recipe format: ingredients `{ id: count }` (negative ids are categories: -4 fish, -5 egg, -6 milk), `yieldId`, `yieldCount`. Moss Soup (price 80) was added by hand because `Objects.xnb` could not be decoded.
 - `recipe-optimizer.js` — `RecipeOptimizer.optimize(recipes, objects, stock)` builds a CPLEX-LP integer program (maximize sum of dish price * count minus the sell price of every ingredient used, stock constraints per ingredient, counts >= 0 integer; category slots get per-item variables) and solves it with HiGHS. Prices/categories come from `obj_info` (1.5-era) merged with `extra_objects`.
 - `parseFile` in `cooking-optimizer.js` tallies `cook_stock` (totals), `cook_qual` (per item and quality, which the optimizer uses), `cook_learned` (all players pooled) and `cook_profs` (main player's professions), and `runCooking()` drives the panel. Ingredient sell prices use quality (x1/1.25/1.5/2) and the Rancher/Tiller/Artisan/Fisher/Angler bonuses; no profession changes cooked dish prices. The options are two radio groups: "Measure by" Profit/Sales (Profit includes the ingredient-cost term in the objective; Sales does not; default Sales) and "Goal" Earn as much as possible / Reach at least X g, using the least dishes, ingredients or ingredient value (default: earn as much as possible). The target goal (in the chosen measure) turns the model into "reach at least the target while minimizing dishes cooked, ingredients used or ingredient cost"; the target becomes a constraint and the chosen quantity the objective (solved in two stages: minimize it, then pin it and minimize a tiebreak such as ingredient cost; merging both into one weighted objective took 27 s on a real save and froze the page). A target above the maximum falls back to the best plan. Stack size is read from `<Stack>` (1.5) or `<stack>` (1.6).
+
+## Tests
+
+`npm install` once, then `npm test` (Node 20+, about 15 s). It runs two files with the built-in `node:test` runner:
+
+- `tests/solver.test.js` — `RecipeOptimizer` alone: hand-worked problems, edge cases (empty stock, unknown prices, category slots, quality, professions, every target metric, unreachable or invalid targets) and brute-force cross-checks on random instances.
+- `tests/ui.test.js` — loads the real `index.html` in jsdom with the sample save (`tests/fixtures/sample-save.xml`, a real Stardew 1.6 save), then drives every option combination, checks the results against independent invariants and an LP-relaxation bound, enforces time budgets, and checks the auto re-run (one solve per change, queued changes, no solve before the first click).
+- `tests/helpers/` — `load-app.js` (jsdom harness; HiGHS comes from `node_modules`, not the CDN) and `optimizer.js` (loads the solver in Node plus a result validator).
+
+The UI test pins the sample save's numbers (81 recipes, 134 ingredients); if the recipe data or the save changes, update those expectations on purpose. Solve times are printed at the end of the UI run.
 
 ## Updating for a new game version
 
