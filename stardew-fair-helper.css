@@ -181,3 +181,16 @@ th.score {
 #cooking_result tr:target td { background: #ffe9a8; }
 #cooking_result a { text-decoration: none; }
 #cooking_result a:hover { text-decoration: underline; }
+
+.cooking_controls { display: flex; align-items: center; gap: 12px; }
+.cooking_controls label { white-space: nowrap; }
+#cooking_result table.ledger { margin: 4px 0 12px; font-variant-numeric: tabular-nums; }
+#cooking_result .ledger td { padding: 1px 8px; border: none; background: none; }
+#cooking_result .ledger .op { text-align: right; padding-right: 2px; }
+#cooking_result .ledger .total td { border-top: 2px solid #5b4a2e; padding-top: 3px; }
+#cooking_result .ledger .total td:first-child { border-top: none; }
+#cooking_result th.grp { text-align: center; border-bottom: 1px solid #5b4a2e; }
+#cooking_result td.num, #cooking_result th.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+#cooking_result .qstar { vertical-align: -2px; }
+#cooking_result td.qu { text-align: right; border-right: none; padding-right: 3px; font-variant-numeric: tabular-nums; }
+#cooking_result td.qo { text-align: left; border-left: none; padding-left: 0; color: #8a7655; font-variant-numeric: tabular-nums; white-space: nowrap; }

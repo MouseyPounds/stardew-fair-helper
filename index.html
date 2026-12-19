@@ -16,9 +16,9 @@
 <link rel="icon" type="image/png" href="./favicon_f.png" />
 
 <script src="https://cdn.jsdelivr.net/npm/highs@1.16.0/build/highs.js"></script>
-<script src="./recipe-data.js?v=3.18"></script>
-<script src="./recipe-optimizer.js?v=3.18"></script>
-<script src="./stardew-fair-helper.js?v=3.18"></script>
+<script src="./recipe-data.js?v=3.25"></script>
+<script src="./recipe-optimizer.js?v=3.25"></script>
+<script src="./stardew-fair-helper.js?v=3.25"></script>
 
 </head>
 <body>
@@ -51,8 +51,7 @@ It is solved exactly as an integer linear program with <a href="https://highs.de
 <div id="cooking-container" class="panel">
 <h2 id="sec_cooking">Cooking Optimizer</h2>
 <p id="cooking_info">Load a save to use this.</p>
-<p><label><input type="checkbox" id="count_ingredient_cost" checked /> Count ingredient cost (subtract what the ingredients would sell for)</label></p>
-<button id="cooking_button" type="button" disabled>Find best cooking plan</button>
+<p class="cooking_controls"><button id="cooking_button" type="button" disabled>Find best cooking plan</button> <label><input type="checkbox" id="count_ingredient_cost" checked /> Account for ingredient cost</label></p>
 <div id="cooking_result"></div>
 </div>
 

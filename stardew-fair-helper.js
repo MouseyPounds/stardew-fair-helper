@@ -184,6 +184,7 @@ window.onload = function () {
 		$id('cooking_info').innerHTML = 'Found <b>' + n + '</b> learned recipes and <b>' + Object.keys(cook_stock).length +
 			'</b> kinds of items (' + Object.keys(cook_stock).reduce(function (a, k) { return a + cook_stock[k]; }, 0) + ' total).';
 		$id('cooking_result').innerHTML = '';
+		cooking_has_run = false;
 		$id('cooking_button').disabled = false;
 		show($id('cooking-container'));
 	}
@@ -200,11 +201,20 @@ window.onload = function () {
 			taken[a] = true;
 			return a;
 		}
-		var QNAMES = { 0: 'normal', 1: 'silver', 2: 'gold', 4: 'iridium' };
-		function qualityText(byQ) {
-			return Object.keys(byQ).sort(function (a, b) { return b - a; }).map(function (q) {
-				return byQ[q].toLocaleString() + ' ' + QNAMES[q];
-			}).join(', ');
+		var QUALITIES = [0, 1, 2, 4],
+			QINFO = { 0: ['Normal', null], 1: ['Silver', '#c9ced6'], 2: ['Gold', '#f5b800'], 4: ['Iridium', '#a64dff'] };
+		// Quality star drawn here (the game's own icons are not redistributable): silver, gold and iridium
+		function qualityHead(q) {
+			var info = QINFO[q];
+			if (!info[1]) { return info[0]; }
+			return '<svg class="qstar" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path fill="' + info[1] +
+				'" stroke="#5b4a2e" stroke-width="1.2" stroke-linejoin="round" d="M10 1.5l2.6 5.6 6 .7-4.5 4.1 1.2 6L10 14.9 4.7 17.9l1.2-6L1.4 7.8l6-.7z"/></svg> ' + info[0];
+		}
+		// "used / owned" as two cells so the used numbers and the slashes each line up in a column
+		function pair(used, owned, bold) {
+			if (used === null) { return '<td class="qu">&ndash;</td><td class="qo"></td>'; }
+			var u = used.toLocaleString();
+			return '<td class="qu">' + (bold ? '<b>' + u + '</b>' : u) + '</td><td class="qo">/ ' + owned.toLocaleString() + '</td>';
 		}
 		var ingIdx = {}, usedIn = {};
 		Object.keys(res.used).forEach(function (id) { ingIdx[id] = slug('ingredient', objects[id].name, id); usedIn[id] = []; });
@@ -212,11 +222,17 @@ window.onload = function () {
 			p.anchor = slug('recipe', p.name, '');
 			Object.keys(p.ingredients).forEach(function (id) { if (usedIn[id]) { usedIn[id].push(p); } });
 		});
-		var out = '<p>' + (res.countIngredientCost ? 'Best profit' : 'Best total sales') + ': <span class="pts">' +
-			(res.countIngredientCost ? res.net : res.revenue).toLocaleString() + 'g</span></p>' +
-			'<p class="note">Dishes sell for ' + res.revenue.toLocaleString() + 'g; the ingredients they use cost ' +
-			res.ingredientValue.toLocaleString() + 'g (what they would sell for raw). Ingredient cost is ' +
-			(res.countIngredientCost ? 'counted' : 'not counted') + ' when picking dishes.</p>';
+		var out;
+		if (res.countIngredientCost) {
+			// Laid out like a column sum: sales, minus ingredient cost, line, profit
+			out = '<table class="ledger"><tbody>' +
+				'<tr><td></td><td>Dishes sell for</td><td class="num">' + res.revenue.toLocaleString() + 'g</td></tr>' +
+				'<tr><td class="op">&minus;</td><td>Ingredients cost</td><td class="num">' + res.ingredientValue.toLocaleString() + 'g</td></tr>' +
+				'<tr class="total"><td></td><td>Profit</td><td class="num"><span class="pts">' + res.net.toLocaleString() + 'g</span></td></tr>' +
+				'</tbody></table>';
+		} else {
+			out = '<p>Best total sales: <span class="pts">' + res.revenue.toLocaleString() + 'g</span></p>';
+		}
 		if (res.plan.length === 0) {
 			out += '<p>No learned recipe can be made with these ingredients.</p>';
 		} else {
@@ -230,15 +246,20 @@ window.onload = function () {
 				out += '<tr id="' + p.anchor + '"><td>' + esc(p.name) + '</td><td class="num">' + p.count + '</td><td class="num">' + p.price +
 					'g</td><td class="num">' + (p.count * p.price).toLocaleString() + 'g</td><td class="ings">' + ings + '</td></tr>';
 			});
-			out += '</tbody></table><h3>Ingredients used</h3><table><thead><tr><th>Ingredient</th><th class="num">Used</th><th>Quality used</th><th class="num">Owned</th><th>Used in</th></tr></thead><tbody>';
+			out += '</tbody></table><h3>Ingredients used</h3><table><thead><tr><th rowspan="2">Ingredient</th><th colspan="10" class="grp">Used / owned</th><th rowspan="2">Used in</th></tr><tr>' +
+				QUALITIES.map(function (q) { return '<th colspan="2" class="num">' + qualityHead(q) + '</th>'; }).join('') + '<th colspan="2" class="num">Total</th></tr></thead><tbody>';
 			Object.keys(res.used).sort(function (a, b) {
 				return String(objects[a].name).localeCompare(String(objects[b].name));
 			}).forEach(function (id) {
 				var dishes = usedIn[id].map(function (p) {
 					return '<a href="#' + p.anchor + '">' + esc(p.name) + '</a>';
 				}).join(', ');
-				out += '<tr id="' + ingIdx[id] + '"><td>' + esc(objects[id].name) + '</td><td class="num">' + res.used[id] +
-					'</td><td>' + qualityText(res.usedByQuality[id]) + '</td><td class="num">' + (cook_stock[id] || 0) + '</td><td class="ings">' + dishes + '</td></tr>';
+				var owned = cook_qual[id] || {}, byQ = res.usedByQuality[id] || {}, cells = '';
+				QUALITIES.forEach(function (q) {
+					cells += pair(owned[q] ? (byQ[q] || 0) : null, owned[q] || 0, false);
+				});
+				out += '<tr id="' + ingIdx[id] + '"><td>' + esc(objects[id].name) + '</td>' + cells +
+					pair(res.used[id], cook_stock[id] || 0, true) + '<td class="ings">' + dishes + '</td></tr>';
 			});
 			out += '</tbody></table>';
 		}
@@ -253,14 +274,18 @@ window.onload = function () {
 			active = cook_profs.filter(function (p) { return PNAMES[p]; }).map(function (p) { return PNAMES[p]; });
 		out += '<p class="note">Ingredient prices include item quality' +
 			(active.length ? ' and your ' + active.join(', ') + ' profession' + (active.length > 1 ? 's' : '') : '') +
-			'. Professions do not change what cooked dishes sell for.</p>';
+			'.</p>';
 		$id('cooking_result').innerHTML = out;
 	}
+
+	var cooking_has_run = false, cooking_busy = false, cooking_again = false;
 
 	function runCooking() {
 		var recipes = knownRecipes(),
 			objects = cookObjects(),
 			btn = $id('cooking_button');
+		cooking_has_run = true;
+		cooking_busy = true;
 		btn.disabled = true;
 		$id('cooking_result').innerHTML = '<p>Solving...</p>';
 		Promise.resolve().then(function () {
@@ -273,9 +298,17 @@ window.onload = function () {
 		}).catch(function (err) {
 			$id('cooking_result').innerHTML = '<span class="error">Could not solve: ' + esc(err.message || err) + '</span>';
 		}).then(function () {
+			cooking_busy = false;
 			btn.disabled = false;
+			if (cooking_again) { cooking_again = false; runCooking(); }
 		});
 	}
+
+	// Changing the option after a plan is shown re-solves it (a solve takes well under a second)
+	$id('count_ingredient_cost').addEventListener('change', function () {
+		if (!cooking_has_run) { return; }
+		if (cooking_busy) { cooking_again = true; } else { runCooking(); }
+	});
 
 	$id('file_select').addEventListener('change', handleFileSelect, false);
 	$id('cooking_button').addEventListener('click', runCooking);
