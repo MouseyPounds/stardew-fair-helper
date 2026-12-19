@@ -229,15 +229,15 @@ window.onload = function () {
 				res.revenue.toLocaleString() + 'g</span></p>';
 		}
 		if (res.target) {
-			var kind = res.countIngredientCost ? 'profit' : 'sales',
-				dishCount = res.plan.reduce(function (a, p) { return a + p.count; }, 0),
-				itemCount = Object.keys(res.used).reduce(function (a, id) { return a + res.used[id]; }, 0),
-				METRIC = { dishes: 'the fewest dishes cooked', items: 'the fewest ingredients used', cost: 'the lowest ingredient cost' };
 			if (res.unreachable) {
-				out += '<p class="note">A ' + kind + ' of ' + res.target.toLocaleString() + 'g can\'t be reached with these ingredients, so this is the best plan possible.</p>';
+				out += '<p class="note">A ' + (res.countIngredientCost ? 'profit' : 'sales') + ' of ' + res.target.toLocaleString() +
+					'g can\'t be reached with these ingredients, so this is the best plan possible.</p>';
 			} else {
-				out += '<p>Reaches the target of ' + res.target.toLocaleString() + 'g ' + kind + ' with ' + METRIC[res.metric] +
-					': <b>' + dishCount.toLocaleString() + '</b> dishes cooked, <b>' + itemCount.toLocaleString() + '</b> ingredients used.</p>';
+				// the headline above already shows the target was reached; add what it takes
+				var dishCount = res.plan.reduce(function (a, p) { return a + p.count; }, 0),
+					itemCount = Object.keys(res.used).reduce(function (a, id) { return a + res.used[id]; }, 0);
+				out += '<p class="counts">Dishes cooked: <b>' + dishCount.toLocaleString() + '</b><br>Ingredients used: <b>' +
+					itemCount.toLocaleString() + '</b></p>';
 			}
 		}
 		if (res.plan.length === 0) {
@@ -294,14 +294,22 @@ window.onload = function () {
 			objects = cookObjects(),
 			btn = $id('cooking_button');
 		cooking_has_run = true;
+		var target = null;
+		if (goalIsTarget()) {
+			target = parseFloat($id('target_amount').value);
+			if (!(target > 0)) {
+				$id('cooking_result').innerHTML = '<p class="note">Enter the amount you want to reach.</p>';
+				return;
+			}
+		}
 		cooking_busy = true;
 		btn.disabled = true;
 		$id('cooking_result').innerHTML = '<p>Solving...</p>';
 		Promise.resolve().then(function () {
 			return RecipeOptimizer.optimize(recipes, objects, cook_qual, {
-				countIngredientCost: $id('count_ingredient_cost').checked,
+				countIngredientCost: measureIsProfit(),
 				professions: cook_profs,
-				target: parseFloat($id('target_amount').value) || null,
+				target: target,
 				targetMetric: $id('target_metric').value
 			});
 		}).then(function (res) {
@@ -315,17 +323,21 @@ window.onload = function () {
 		});
 	}
 
-	// The target applies to profit when ingredient cost is counted, otherwise to sales; the "minimize" choice only matters with a target
-	function syncTargetControls() {
-		$id('target_kind').textContent = $id('count_ingredient_cost').checked ? 'profit' : 'sales';
-		$id('target_metric').disabled = !(parseFloat($id('target_amount').value) > 0);
+	function measureIsProfit() { return document.querySelector('input[name="measure"]:checked').value === 'profit'; }
+	function goalIsTarget() { return document.querySelector('input[name="goal"]:checked').value === 'target'; }
+	function syncOptions() {
+		$id('measure_help').textContent = measureIsProfit() ?
+			'Profit is what the dishes sell for minus what the ingredients would have sold for raw.' :
+			'Sales is what the dishes sell for, ignoring what the ingredients are worth.';
+		$id('target_options').style.display = goalIsTarget() ? '' : 'none';
 	}
-	$id('target_amount').addEventListener('input', syncTargetControls);
+	syncOptions();
 
 	// Changing an option after a plan is shown re-solves it (a solve takes well under a second)
-	['count_ingredient_cost', 'target_amount', 'target_metric'].forEach(function (id) {
-		$id(id).addEventListener('change', function () {
-			syncTargetControls();
+	each(document.querySelectorAll('.cooking_options input, .cooking_options select'), function (el) {
+		el.addEventListener('change', function () {
+			syncOptions();
+			if (el.name === 'goal' && goalIsTarget() && !(parseFloat($id('target_amount').value) > 0)) { $id('target_amount').focus(); }
 			if (!cooking_has_run) { return; }
 			if (cooking_busy) { cooking_again = true; } else { runCooking(); }
 		});

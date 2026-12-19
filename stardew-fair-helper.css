@@ -182,9 +182,12 @@ th.score {
 #cooking_result a { text-decoration: none; }
 #cooking_result a:hover { text-decoration: underline; }
 
-.cooking_controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.cooking_options .opt_row { display: flex; align-items: baseline; gap: 16px; margin: 8px 0 2px; }
+.cooking_options .opt_label { font-weight: bold; flex: 0 0 6.5em; }
+.cooking_options .opt_choices { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.cooking_options label { white-space: nowrap; }
+.cooking_options .opt_help { flex: 0 0 100%; margin: 0 0 4px; font-size: 90%; color: #8a7655; }
 #target_amount { width: 6em; }
-.cooking_controls label { white-space: nowrap; }
 #cooking_result table.ledger { margin: 4px 0 12px; font-variant-numeric: tabular-nums; }
 #cooking_result .ledger td { padding: 1px 8px; border: none; background: none; }
 #cooking_result .ledger .op { text-align: right; padding-right: 2px; }
