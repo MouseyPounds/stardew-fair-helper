@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Despite the directory name, this repo is **Stardew Fair Helper**: a static, client-side web app that scores Grange Display entries for the Stardew Valley Fall Festival and, given an uploaded save file, recommends the highest-scoring 9-item combination. Hosted on GitHub Pages (upstream: MouseyPounds/stardew-fair-helper). Current release is v3.0 (Stardew Valley 1.5).
+This repo is the **Stardew Cooking Optimizer**: a static, client-side web app that reads a Stardew Valley save file and finds the cooking plan with the highest gain over selling the ingredients raw (dish sell prices minus the sell value of the ingredients used), solved as an integer linear program with HiGHS. It started as MouseyPounds' Stardew Fair Helper (Grange Display scorer); the fair-helper panels, scoring and perks code were removed in v3.3, though files and generated data still carry the old name.
 
-There is no build system, package manager, linter config, or test suite. The app uses plain JavaScript with no third-party libraries (jQuery and Select2 were removed in v3.1).
+There is no build system, package manager, linter config, or test suite. The app uses plain JavaScript (jQuery and Select2 were removed in v3.1). The one third-party dependency is HiGHS (`highs` on npm, WASM), loaded from jsDelivr in `index.html` for the Cooking Optimizer.
 
 ## Running
 
@@ -14,12 +14,14 @@ Open `index.html` directly in a browser, or serve the folder (e.g. `python3 -m h
 
 ## Architecture
 
-- `index.html` — static layout: save-file input, 9 item rows (populated by JS), profession/event perk checkboxes, profit-margin field, results panel, and changelog. It loads `stardew-fair-helper.js?v=X.Y`; **bump that query string on each release** so browsers don't use a cached script.
-- `stardew-fair-helper.js` — everything runs inside one `window.onload` closure:
-  - `parseFile(xmlDoc)` reads the save XML (handles `xsi` vs `p3` namespace prefixes for PC vs iOS saves), walks every container for items, maps game category IDs to fair categories via `cat_translate`, reads professions/events to set perks, keeps the best item per fair category plus best "extras", and fills the form.
-  - `adjustPrice` / `calculateItemScore` compute per-item points from base price, quality, perks, and profit margin; `calculateScore` sums item points + item-count bonus + category bonus (5/category, max 30) + 14 free points and reports placement.
-  - Mod items (not in `obj_info`) are supported via display-name and manual category fields.
-- **Generated data at the bottom of the JS** (`perk`, `cat_name`, `obj_info` around line 1517+) and the grouped item `data` array (used to fill native `<select>` optgroups) (around line 651) are output by `array-gen.pl`.
+- `index.html` — static layout: save-file input, progress bar, Cooking Optimizer panel, changelog. It loads HiGHS from jsDelivr, then `recipe-data.js`, `recipe-optimizer.js`, and `stardew-fair-helper.js?v=X.Y`; **bump the `?v=` query strings on each release** so browsers don't use a cached script.
+- `stardew-fair-helper.js` — one `window.onload` closure: `parseFile(xmlDoc)` reads the save XML (handles `xsi` vs `p3` namespace prefixes for PC vs iOS saves), tallies every item in the player/farmhand inventories and chests, and collects learned recipes; then the cooking panel code (below). At the bottom is generated data from `array-gen.pl`: `obj_info` (1.5-era item names/prices/categories, still used for dish prices and ingredient categories), plus `perk`, `cat_name`, `artisanIDs` left over from the fair helper (unused).
+
+## Cooking Optimizer
+
+- `recipe-data.js` — `cooking_recipes` (81 recipes decoded once from the game's `Data/CookingRecipes.xnb`, Stardew 1.6.15, with the `xnb` npm package) and `extra_objects` (1.6 string-id items). Recipe format: ingredients `{ id: count }` (negative ids are categories: -4 fish, -5 egg, -6 milk), `yieldId`, `yieldCount`. Moss Soup (price 80) was added by hand because `Objects.xnb` could not be decoded.
+- `recipe-optimizer.js` — `RecipeOptimizer.optimize(recipes, objects, stock)` builds a CPLEX-LP integer program (maximize sum of dish price * count minus the sell price of every ingredient used, stock constraints per ingredient, counts >= 0 integer; category slots get per-item variables) and solves it with HiGHS. Prices/categories come from `obj_info` (1.5-era) merged with `extra_objects`.
+- `parseFile` in `stardew-fair-helper.js` tallies `cook_stock` (totals), `cook_qual` (per item and quality, which the optimizer uses), `cook_learned` (all players pooled) and `cook_profs` (main player's professions), and `runCooking()` drives the panel. Ingredient sell prices use quality (x1/1.25/1.5/2) and the Rancher/Tiller/Artisan/Fisher/Angler bonuses; no profession changes cooked dish prices. The "Count ingredient cost" checkbox switches the ingredient-cost term in the objective. Stack size is read from `<Stack>` (1.5) or `<stack>` (1.6).
 
 ## Updating for a new game version
 

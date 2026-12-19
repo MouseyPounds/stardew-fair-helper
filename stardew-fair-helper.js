@@ -1,9 +1,11 @@
-/* stardew-fair-helper.js
- * https://mouseypounds.github.io/stardew-fair-helper/
+/* stardew-fair-helper.js  (now the Stardew Cooking Optimizer)
+ * Reads a Stardew Valley save, then finds the cooking plan with the highest total sell price
+ * (see recipe-optimizer.js for the integer linear program).
+ * Started from MouseyPounds' Stardew Fair Helper: https://mouseypounds.github.io/stardew-fair-helper/
  */
 
 /*jslint indent: 4, maxerr: 50, passfail: false, browser: true, regexp: true, plusplus: true */
-/*global FileReader, obj_info:true, cat_name:true, perk:true*/
+/*global FileReader, RecipeOptimizer, cooking_recipes, extra_objects, obj_info*/
 
 window.onload = function () {
 	"use strict";
@@ -14,7 +16,7 @@ window.onload = function () {
 		return;
 	}
 
-	// Minimal DOM helpers (replacing jQuery)
+	// Minimal DOM helpers
 	function $id(id) {
 		return document.getElementById(id);
 	}
@@ -27,10 +29,7 @@ window.onload = function () {
 	function each(list, fn) {
 		Array.prototype.forEach.call(list, fn);
 	}
-	function isVisible(el) {
-		return el.style.display !== 'none';
-	}
-	// Text/HTML of the first descendant matching a selector ('' / undefined if none), like jQuery's .text() / .html()
+	// Text/HTML of the first descendant matching a selector ('' / undefined if none)
 	function firstText(root, sel) {
 		var n = root.querySelector(sel);
 		return n ? n.textContent : '';
@@ -39,410 +38,102 @@ window.onload = function () {
 		var n = root.querySelector(sel);
 		return n ? n.innerHTML : undefined;
 	}
-	function childNamed(root, tag) {
-		for (var c = root.firstElementChild; c; c = c.nextElementSibling) {
-			if (c.tagName === tag) { return c; }
-		}
-		return null;
-	}
 	function childText(root, tag) {
-		var n = childNamed(root, tag);
-		return n ? n.textContent : '';
+		for (var c = root.firstElementChild; c; c = c.nextElementSibling) {
+			if (c.tagName === tag) { return c.textContent; }
+		}
+		return '';
 	}
-	function childHtml(root, tag) {
-		var n = childNamed(root, tag);
-		return n ? n.innerHTML : undefined;
-	}
-	function setChecked(name, state) {
-		var el = document.querySelector('input[name="' + name + '"]');
-		if (el) { el.checked = state; }
-	}
-	// Append an <option> list (with optional <optgroup> children) to a <select>
-	function fillSelect(sel, opts) {
-		var frag = document.createDocumentFragment();
-		opts.forEach(function (o) {
-			if (o.children) {
-				var g = document.createElement('optgroup');
-				g.label = o.text;
-				o.children.forEach(function (c) { g.appendChild(new Option(c.text, c.id)); });
-				frag.appendChild(g);
-			} else {
-				frag.appendChild(new Option(o.text, o.id));
-			}
-		});
-		sel.appendChild(frag);
-	}
-
-	// Show input field immediately
-	show($id('input-container'));
-
-	// Utility functions
 	function htmlDecode(s) {
 		// Wladimir Palant @ https://stackoverflow.com/questions/1912501/unescape-html-entities-in-javascript
 		var doc = new DOMParser().parseFromString(s, "text/html");
 		return doc.documentElement.textContent;
 	}
-	
-	// The version of wikify used here is different from that of my other apps because we need to support the different flavors
-	// of artisan goods (e.g. "Starfruit Wine") To do that, we'll have to give the id number rather than the name and do the
-	// number -> name translation here.
-	function wikify(id, page) {
-		// Grab name first before we normalize the id
-		var name = obj_info[id].name;
-		var trimmed = id.replace(/_\d+/g, '');
-		var itemToLink = obj_info[trimmed].name;
-		// removing "Wild " prefix & color & generic suffixes and changing spaces to underscores
-		trimmed = itemToLink.replace(/ \(.*\)$/, '');
-		trimmed = trimmed.replace(/^Wild /, '');
-		trimmed = trimmed.replace(/ /g, '_');
-		if (name.match(/ \[Mod\]$/)) {
-			return name;
-		}
-		return (page) ? ('<a href="http://stardewvalleywiki.com/' + page + '#' + trimmed + '">' + name + '</a>') :
-					('<a href="http://stardewvalleywiki.com/' + trimmed + '">' + name + '</a>');
+	function esc(str) {
+		return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+	}
+
+	// Data taken from the save, refilled on every load: item id -> amount owned / category / name
+	var cook_stock = {},
+		cook_qual = {},   // item id -> { quality: amount }
+		cook_profs = [],  // profession ids of the main player
+		cook_cat = {},
+		cook_name = {},
+		cook_learned = [],
+		cook_seen = new WeakSet();
+
+	// Stack size: 1.5 saves write <Stack>, 1.6 saves write <stack>; missing means a single item.
+	function stackOf(e) {
+		var n = Number(firstText(e, 'Stack') || firstText(e, 'stack'));
+		return n > 0 ? n : 1;
 	}
 
 	function isValidFarmhand(player) {
-		// Currently using a blank userID field to determine that a farmhand slot is empty
-		if (childText(player, 'userID') === '') {
-			return false;
-		}
-		return true;
+		// A blank userID field means the farmhand slot is empty
+		return childText(player, 'userID') !== '';
 	}
 
-	// Object.assign() polyfill from https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Object/assign
-	if (typeof Object.assign != 'function') {
-	// Must be writable: true, enumerable: false, configurable: true
-		Object.defineProperty(Object, "assign", {
-			value: function assign(target, varArgs) { // .length of function is 2
-				if (target === null) { // TypeError if undefined or null
-					throw new TypeError('Cannot convert undefined or null to object');
-				}
-
-			var to = Object(target);
-
-			for (var index = 1; index < arguments.length; index++) {
-				var nextSource = arguments[index];
-
-				if (nextSource !== null) { // Skip over if undefined or null
-					for (var nextKey in nextSource) {
-						// Avoid bugs when hasOwnProperty is shadowed
-						if (Object.prototype.hasOwnProperty.call(nextSource, nextKey)) {
-							to[nextKey] = nextSource[nextKey];
-						}
-					}
-				}
-			}
-			return to;
-			},
-			writable: true,
-			configurable: true
-		});
-	}
-	
-	function printObject(o) {
-		var r = '<div class="objdump">';
-		for (var p in o) {
-			r += p + ': ' + o[p] + ', ';
-		}
-		r += '</div>';
-		return r;
-	}
-	
-	// Save parsing will set all the form fields and then refresh the calculation when done.
 	function parseFile(xmlDoc) {
-		var max_cat = [],
-			extra = [],
-			container,
-			loc,
-			blank_item = { id:'none', name:'(No Item)', dname:'', price:0, qual:0, stack: 0, pts: 0, ppsi: 0,
-							fair_cat:8, real_cat:0, sort_bonus:false, loc:'(Location info if analyzing a save)' },
-			cat_translate = { "-18": 0, "-14": 0, "-6": 0, "-5": 0, "-26": 1, "-7": 2, "-4": 3,
-							  "-81": 4, "-80": 4, "-27": 4, "-79": 5, "-12": 6, "-2": 6, "-75": 7 },
-			professions = { 0: "Rancher", 1: "Tiller", 4: "Artisan", 6: "Fisher", 8: "Angler",
-							12: "Forester", 15: "Tapper", 20: "Blacksmith", 23: "Gemologist" },
-			events = { 2120303: "BearsKnowledge", 3910979: "SpringOnionMastery" },
-			packedColor = {
-				4278190080: "Brown",
-				4294923605: "Dark Blue",
-				4294950775: "Light Blue",
-				4289374720: "Dark Blue-Green",
-				4289718784: "Light Blue-Green",
-				4278233600: "Dark Green",
-				4278250655: "Light Green",
-				4279429887: "Yellow",
-				4279412735: "Yellow-Orange",
-				4279396863: "Orange",
-				4278190335: "Red", 
-				4280483975: "Dark Red",
-				4291276287: "Pale Pink",
-				4290999807: "Bright Pink",
-				4291166380: "Magenta",
-				4294901903: "Purple",
-				4287499097: "Dark Purple",
-				4282400832: "Black",
-				4284769380: "Dark Grey",
-				4291348680: "Light Grey",
-				4294901502: "White",
-				},
-			i,
-			n,
-			ns_prefix = xmlDoc.documentElement.hasAttribute('xmlns:xsi') ? 'xsi' : 'p3';
+		var ns_prefix = xmlDoc.documentElement.hasAttribute('xmlns:xsi') ? 'xsi' : 'p3', // PC vs iOS saves
+			player = xmlDoc.querySelector('player');
 
-		// Debug output; delete later
-		var out = "<h3>Debug Output</h3>";		
-			
-		// Defining helper functions here in order to have access to our object arrays, particularly the item handler.
-		function byPoints(a, b) {
-			// sort helper function
-			return b.pts - a.pts || b.price - a.price;
+		cook_stock = {};
+		cook_qual = {};
+		cook_profs = [];
+		cook_cat = {};
+		cook_name = {};
+		cook_learned = [];
+		cook_seen = new WeakSet();
+
+		// Professions of the main player: they change what raw ingredients sell for
+		each(xmlDoc.querySelectorAll('player > professions > int'), function (e) {
+			cook_profs.push(Number(e.textContent));
+		});
+
+		// Recipes learned by any player
+		each(xmlDoc.querySelectorAll('cookingRecipes > item > key > string'), function (e) {
+			if (cook_learned.indexOf(e.textContent) < 0) { cook_learned.push(e.textContent); }
+		});
+
+		function tally(e) {
+			// each XML item is counted once even if two containers overlap
+			if (cook_seen.has(e)) { return; }
+			cook_seen.add(e);
+			var iid = firstText(e, 'itemId') || firstText(e, 'parentSheetIndex');
+			var q = Number(firstText(e, 'quality')) || 0,
+				amount = stackOf(e);
+			cook_stock[iid] = (cook_stock[iid] || 0) + amount;
+			cook_qual[iid] = cook_qual[iid] || {};
+			cook_qual[iid][q] = (cook_qual[iid][q] || 0) + amount;
+			cook_cat[iid] = Number(firstText(e, 'category'));
+			cook_name[iid] = htmlDecode(firstHtml(e, 'DisplayName') || firstHtml(e, 'name') || iid);
 		}
 
-		function sortItem(o) {
-			// Item sorting looks to replace the max for this category first
-			// Then merges the loser of that comparison into the extras
-			var loser = Object.assign({}, o);
-			var stack_count = 0;
-			if (o.fair_cat !== 8) {
-				if (o.pts > max_cat[o.fair_cat].pts) {
-					loser = Object.assign({}, max_cat[o.fair_cat]);
-					Object.assign(max_cat[o.fair_cat], o);
-					// If this item was part of a stack, remaining copies should be added to extras
-					stack_count = o.stack - 1;
-					if (stack_count > 0) {
-						for (var j = 0; j < 9; j++) {
-							if (o.pts > extra[j].pts) {
-								extra.splice(j, 0, o);
-								extra.pop();
-								if (stack_count > 1) {
-									stack_count--;
-									continue;
-								} else {
-									break;
-								}
-							}
-						}
-					}
-				}
-			}
-			stack_count = loser.stack;
-			for (var j = 0; j < 9; j++) {
-				if (loser.pts > extra[j].pts) {
-					extra.splice(j, 0, loser);
-					extra.pop();
-					if (stack_count > 1) {
-						stack_count--;
-						continue;
-					} else {
-						break;
-					}
-				}
-			}
-		}
-		
-		function parseObject(e) {
-			// the per-item handler
-			var o = Object.assign({}, blank_item);
-			o.name = firstHtml(e, 'name');
-			o.dname = firstHtml(e, 'DisplayName');
-			o.price = Number(firstText(e, 'price'));
-			o.id = Number(firstText(e, 'parentSheetIndex'));
-			o.real_cat = Number(firstText(e, 'category'));
-			if (cat_translate.hasOwnProperty(o.real_cat)) { o.fair_cat = cat_translate[o.real_cat]; }
-			o.qual = Number(firstText(e, 'quality'));
-			o.stack = Number(firstText(e, 'Stack'));
-			o.loc = loc;
-			o.pts = calculateItemScore(o);
-			o.ppsi = Number(firstText(e, 'preservedParentSheetIndex'));
-			sortItem(o);
-			out += printObject(o);
-		}
-
-		// Roe in 1.4 is a 'ColoredObject' instead of just an 'Object', so we handle both types.
-		function parseContainer(c) {
-			['Object', 'ColoredObject'].forEach(function (type) {
-				each(c.getElementsByTagName('Item'), function (e) {
-					if (e.getAttribute(ns_prefix + ':type') === type) { parseObject(e); }
-				});
+		// Roe is a 'ColoredObject' rather than an 'Object', so count both types.
+		function tallyContainer(c) {
+			each(c.getElementsByTagName('Item'), function (e) {
+				var type = e.getAttribute(ns_prefix + ':type');
+				if (type === 'Object' || type === 'ColoredObject') { tally(e); }
 			});
 		}
 
-		// Perks & Events
-		// First clear any manually-entered values.
-		for (i in perk) {
-			if (i === "DifficultyModifier") {
-				perk[i] = 1;
-			} else {
-				perk[i] = false;
-			}
-		}
-		$id('profit_margin').value = "0.00";
-		each(document.querySelectorAll('input.perk'), function (e) { e.checked = false; });
-			
-		// Now set perks based on save; all farmhands are counted
-		n = Number(firstText(xmlDoc, 'player > difficultyModifier'));
-		if (typeof(n) === 'undefined' || n === 0) {
-			n = 1;
-		}
-		perk.DifficultyModifier = n;
-		$id('profit_margin').value = n.toFixed(2);
-		
-		each(xmlDoc.querySelectorAll('professions > int'), function (e) {
-			n = Number(e.textContent);
-			if (!perk[professions[n]]) {
-				perk[professions[n]] = true;
-				setChecked('perk_' + n, true);
-			}
-		});
-
-		each(xmlDoc.querySelectorAll('eventsSeen > int'), function (e) {
-			n = Number(e.textContent);
-			if (n === 2120303 || n === 3910979) {
-				if (!perk[events[n]]) {
-					perk[events[n]] = true;
-					setChecked('event_' + n, true);
-				}
-			}
-		});
-		
-		// Item Search
-		// Initialize max value item for each category & the top 9 "extras"
-		for (i = 0; i < 8 ; i++) {
-			max_cat[i] = Object.assign({}, blank_item);
-		}
-		for (i = 0; i < 10 ; i++) {
-			extra[i] = Object.assign({}, blank_item);
-		}
-
-		
-		// Main player inventory
-		container = xmlDoc.querySelector('player');
-		loc = firstHtml(container, 'name') + "'s Inventory";
-		out += "<h4>" + loc + "</h4>";
-		parseContainer(container);
-		
-		// Farmhand inventories
+		tallyContainer(player);
 		each(xmlDoc.querySelectorAll('farmhand'), function (hand) {
-			if (isValidFarmhand(hand)) {
-				container = hand;
-				loc = firstHtml(container, 'name') + "'s Inventory";
-				out += "<h4>" + loc + "</h4>";
-				parseContainer(container);
-			}
+			if (isValidFarmhand(hand)) { tallyContainer(hand); }
 		});
-		
-		// Chests and other storage
+		// Chests, fridges, and chest-like machine contents
 		each(xmlDoc.querySelectorAll('playerChest'), function (chest) {
-			var gameLoc = chest.closest('GameLocation'),
-				bldg = chest.closest('Building'),
-				locName = gameLoc ? childHtml(gameLoc, 'name') : undefined,
-				bldgName = bldg ? childHtml(bldg, 'buildingType') : undefined;
-			if (chest.textContent === "true" || chest.parentNode.tagName === 'heldObject') {
-				var name,
-					color;
-				if (typeof(locName) === "undefined") {
-					locName = "";
-				} else {
-					locName = " in " + locName;
-				}
-				if (typeof(bldgName) === "undefined") {
-					bldgName = "";
-				} else {
-					bldgName = " in " + bldgName;
-				}
-				container = chest.parentNode;
-				if (container.tagName === 'fridge') {
-					name = "Fridge";
-				} else if (firstHtml(container.parentNode, 'name') === "Auto-Grabber") {
-					name = "Auto-Grabber";
-				} else if (chest.tagName === 'output') {
-					name = "Output Bin";
-				} else {
-					name = firstHtml(container, 'name');
-					if (name !== "Chest") {
-						// Named chest, probably from a mod
-						// Ignore if a CFR machine
-						if (name.match(/^PyTK\|Item\|CustomFarmingRedux/)) {
-							return true;
-						}
-						// Remove Chests Anywhere special flags
-						name = name.replace(/\s+\|.+\|/,'');
-						name = "Chest (" + name + ")";
-					} else {
-						// Alternative naming for chests anywhere using Stardew 1.5 modData
-						each(container.querySelectorAll("modData > item"), function (item) {
-							var keyName = firstText(item, "key > string");
-							if (keyName === "Pathoschild.ChestsAnywhere/Name") {
-								var theName = firstHtml(item, "value > string");
-								name = "Chest (" + theName + ")";
-							}
-						});
-					}
-					color = firstText(container, 'playerChoiceColor PackedValue');
-					if (packedColor.hasOwnProperty(color)) {
-						name = packedColor[color] + " " + name;
-					}	
-				}
-				loc = name + bldgName + locName;
-				out += "<h4>" + loc + "</h4>";
-				parseContainer(container);
+			if (chest.textContent === 'true' || chest.parentNode.tagName === 'heldObject') {
+				tallyContainer(chest.parentNode);
 			}
 		});
-
-		// Now we choose the best object combination by adding 5 bonus pts to the highest 6 category maxima
-		// and then merging with the extras to pick the best 9 items overall.
-		max_cat.sort(byPoints);
-		for (i = 0; i < 6; i++) {
-			if (max_cat[i].id !== 'none') {
-				max_cat[i].pts += 5;
-				max_cat[i].sort_bonus = true;
-			}
-		}
-		Array.prototype.push.apply(extra, max_cat);
-		extra.sort(byPoints);
-		var modItems = [];
-		for (i = 0; i < 9; i++) {
-			$id('item_' + (i+1) + '_qual').value = extra[i].qual;
-			var thisID = extra[i].id;
-			if (artisanIDs.includes(thisID) && extra[i].ppsi > 0) {
-				thisID = thisID + '_' + extra[i].ppsi;
-			}
-			if (!(thisID in obj_info)) {
-				// Step one of mod-item-handling is adding an obj_info entry.
-				var thisName = extra[i].dname + " [Mod]";
-				obj_info[thisID] = { name: thisName, price: extra[i].price, fair_cat: extra[i].fair_cat, real_cat: extra[i].real_cat };
-				modItems.push(thisID);
-			}
-			if (modItems.includes(thisID)) {
-				// Step two is to add it to the current item <select>. These steps are separated to handle stacks
-				var newOption = new Option(obj_info[thisID].name, thisID, true, true);
-				$id('item_' + (i+1) + '_name').appendChild(newOption);
-				$id('item_' + (i+1) + '_dname').value = obj_info[thisID].name;
-			} else {
-				$id('item_' + (i+1) + '_name').value = thisID;
-				$id('item_' + (i+1) + '_dname').value = extra[i].dname;
-			}
-			$id('item_' + (i+1) + '_pts').value = ((extra[i].sort_bonus) ? extra[i].pts - 5 : extra[i].pts) + " pts";
-			$id('item_' + (i+1) + '_cat').value = cat_name[extra[i].fair_cat];
-			$id('item_' + (i+1) + '_loc').value = htmlDecode(extra[i].loc);
-		}
-		calculateScore(false);
-
-		// Debug Output
-		/*
-		out += "<h4>Final Array</h4><ol>";
-		for (i = 0; i < extra.length; i++) {
-			out += "<li> Quality:" + extra[i].qual + " ID:" + extra[i].id + " DName:" + extra[i].dname + " pts:" + extra[i].pts + " bonus:" + extra[i].sort_bonus + " cat:" + cat_name[extra[i].fair_cat] + " (" + extra[i].fair_cat + ") loc:" + htmlDecode(extra[i].loc) + "</li>";
-		}
-		out += "</ol>";
-		$id("debug").innerHTML = out;
-		// */
+		showCooking();
 	}
 
 	function handleFileSelect(evt) {
 		var file = evt.target.files[0],
 			reader = new FileReader(),
-			prog = document.getElementById('progress');
+			prog = $id('progress');
 
 		prog.value = 0;
 		show($id('progress-container'));
@@ -451,8 +142,7 @@ window.onload = function () {
 		};
 		reader.onprogress = function (e) {
 			if (e.lengthComputable) {
-				var p = 20 + (e.loaded / e.total * 60);
-				prog.value = p;
+				prog.value = 20 + (e.loaded / e.total * 60);
 			}
 		};
 		reader.onload = function (e) {
@@ -465,1120 +155,153 @@ window.onload = function () {
 			}
 			parseFile(xmlDoc);
 			prog.value = 100;
-			show($id('output-container'));
 			hide($id('progress-container'));
 		};
 		reader.readAsText(file);
 	}
-	document.getElementById('file_select').addEventListener('change', handleFileSelect, false);
 
-	function toggleVisible(evt) {
-		var t = evt.target;
-		if (isVisible(t.nextElementSibling)) {
-			hide(t.nextElementSibling);
-			t.innerHTML = "Show";
+	// ---- Cooking optimizer panel ----
+
+	function knownRecipes() {
+		var r = {};
+		cook_learned.forEach(function (n) {
+			if (cooking_recipes.hasOwnProperty(n)) { r[n] = cooking_recipes[n]; }
+		});
+		return r;
+	}
+
+	function cookObjects() {
+		var o = Object.assign({}, obj_info, extra_objects);
+		Object.keys(cook_stock).forEach(function (id) {
+			// Items unknown to obj_info (mods): use what the save says about them
+			if (!o[id]) { o[id] = { name: cook_name[id], price: 0, real_cat: cook_cat[id] }; }
+		});
+		return o;
+	}
+
+	function showCooking() {
+		var n = Object.keys(knownRecipes()).length;
+		$id('cooking_info').innerHTML = 'Found <b>' + n + '</b> learned recipes and <b>' + Object.keys(cook_stock).length +
+			'</b> kinds of items (' + Object.keys(cook_stock).reduce(function (a, k) { return a + cook_stock[k]; }, 0) + ' total).';
+		$id('cooking_result').innerHTML = '';
+		$id('cooking_button').disabled = false;
+		show($id('cooking-container'));
+	}
+
+	function renderCooking(res, recipes, objects) {
+		var taken = {};
+		function clean(t) {
+			return String(t == null ? '' : t).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+		}
+		function slug(prefix, name, fallback) {
+			var base = prefix + '-' + (clean(name) || clean(fallback) || 'item'),
+				a = base, n = 2;
+			while (taken[a]) { a = base + '-' + n++; }
+			taken[a] = true;
+			return a;
+		}
+		var QNAMES = { 0: 'normal', 1: 'silver', 2: 'gold', 4: 'iridium' };
+		function qualityText(byQ) {
+			return Object.keys(byQ).sort(function (a, b) { return b - a; }).map(function (q) {
+				return byQ[q].toLocaleString() + ' ' + QNAMES[q];
+			}).join(', ');
+		}
+		var ingIdx = {}, usedIn = {};
+		Object.keys(res.used).forEach(function (id) { ingIdx[id] = slug('ingredient', objects[id].name, id); usedIn[id] = []; });
+		res.plan.forEach(function (p) {
+			p.anchor = slug('recipe', p.name, '');
+			Object.keys(p.ingredients).forEach(function (id) { if (usedIn[id]) { usedIn[id].push(p); } });
+		});
+		var out = '<p>' + (res.countIngredientCost ? 'Best profit' : 'Best total sales') + ': <span class="pts">' +
+			(res.countIngredientCost ? res.net : res.revenue).toLocaleString() + 'g</span></p>' +
+			'<p class="note">Dishes sell for ' + res.revenue.toLocaleString() + 'g; the ingredients they use cost ' +
+			res.ingredientValue.toLocaleString() + 'g (what they would sell for raw). Ingredient cost is ' +
+			(res.countIngredientCost ? 'counted' : 'not counted') + ' when picking dishes.</p>';
+		if (res.plan.length === 0) {
+			out += '<p>No learned recipe can be made with these ingredients.</p>';
 		} else {
-			show(t.nextElementSibling);
-			t.innerHTML = "Hide";
+			out += '<table><thead><tr><th>Dish</th><th class="num">Times</th><th class="num">Each</th><th class="num">Subtotal</th><th>Ingredients used (total)</th></tr></thead><tbody>';
+			res.plan.forEach(function (p) {
+				var ings = Object.keys(p.ingredients).sort(function (a, b) {
+					return p.ingredients[b] - p.ingredients[a] || String(objects[a].name).localeCompare(String(objects[b].name));
+				}).map(function (id) {
+					return '<a href="#' + ingIdx[id] + '">' + esc(objects[id].name) + '</a> &times;' + p.ingredients[id].toLocaleString();
+				}).join(', ');
+				out += '<tr id="' + p.anchor + '"><td>' + esc(p.name) + '</td><td class="num">' + p.count + '</td><td class="num">' + p.price +
+					'g</td><td class="num">' + (p.count * p.price).toLocaleString() + 'g</td><td class="ings">' + ings + '</td></tr>';
+			});
+			out += '</tbody></table><h3>Ingredients used</h3><table><thead><tr><th>Ingredient</th><th class="num">Used</th><th>Quality used</th><th class="num">Owned</th><th>Used in</th></tr></thead><tbody>';
+			Object.keys(res.used).sort(function (a, b) {
+				return String(objects[a].name).localeCompare(String(objects[b].name));
+			}).forEach(function (id) {
+				var dishes = usedIn[id].map(function (p) {
+					return '<a href="#' + p.anchor + '">' + esc(p.name) + '</a>';
+				}).join(', ');
+				out += '<tr id="' + ingIdx[id] + '"><td>' + esc(objects[id].name) + '</td><td class="num">' + res.used[id] +
+					'</td><td>' + qualityText(res.usedByQuality[id]) + '</td><td class="num">' + (cook_stock[id] || 0) + '</td><td class="ings">' + dishes + '</td></tr>';
+			});
+			out += '</tbody></table>';
 		}
-	}
-	
-	function adjustPrice(id, basePrice, category, quality) {
-		// Price adjustments from StardewValley.Object.sellToStorePrice()
-		var multiplier = 1.0,
-			price = Math.floor(basePrice * (1 + quality*0.25));
-			id = Number(id);
-		if (perk.Rancher) {
-			// Using id check instead of name check for artisan animal goods
-			if (category === -5 || category === -6 || category === -18 ||
-				id === 306 || id === 307 ||  id === 308 ||  id === 424 ||  id === 426 ||  id === 428 ||  id === 440) {
-				multiplier *= 1.2;
-			}
+		var skipped = Object.keys(recipes).filter(function (n) {
+			var y = objects[recipes[n].yieldId];
+			return !y || y.price === null;
+		});
+		if (skipped.length > 0) {
+			out += '<p class="note">Skipped (sell price unknown): ' + skipped.map(esc).join(', ') + '</p>';
 		}
-		if (perk.Tiller) {
-			// Using hardcoded id check for spawned item test; this is not 100% accurate since it is set per-object in the game
-			if (category === -75 || category === -79 || category === -80 &&
-				id !== 259 && id !== 88 &&  id !== 90 &&  id !== 296 &&  id !== 396 &&  id !== 406 &&  id === 410 &&  id === 414) {
-				multiplier *= 1.1;
-			}
-		}
-		if (perk.Artisan && category === -26){
-			multiplier *= 1.4;
-		}
-		// In the base game Angler is only checked if Fisher is also present so we do the same
-		if (perk.Fisher && category === -4){
-			multiplier *= (perk.Angler ? 1.5: 1.25);
-		}
-		if (perk.Forester && (id === 388 || id === 709)){
-			multiplier *= 1.5;
-		}
-		if (perk.Tapper && category === -27){
-			multiplier *= 1.25;
-		}
-		if (perk.Blacksmith && id >= 334 && id <= 337){
-			multiplier *= 1.5;
-		}
-		if (perk.Gemologist && (category === -2 || category === -12)){
-			multiplier *= 1.3;
-		}
-		if (perk.BearsKnowledge && (id === 296 || id === 410)){
-			multiplier *= 3;
-		}
-		if (perk.SpringOnionMastery && id === 399){
-			multiplier *= 5;
-		}
-		price *= multiplier;
-		if (id === 493) { price /= 2.0; } // Hardcoded Cranberry Seed price nerf
-		if (price > 0) {
-			price = Math.max(1, price * Number(perk.DifficultyModifier));
-		}
-		return Math.floor(price);
-	}
-	
-	function refreshPerks(evt) {
-		var t = evt.target;
-		perk[t.value] = t.checked;
-		// Enforcing prereqs
-		if (t.value === 'Fisher' && t.checked === false) {
-			setChecked('perk_8', false);
-			perk.Angler = false;
-		} else if (t.value === 'Angler' && t.checked === true) {
-			setChecked('perk_6', true);
-			perk.Fisher = true;
-		} else if  (t.value === 'Forester' && t.checked === false) {
-			setChecked('perk_15', false);
-			perk.Tapper = false;
-		} else if  (t.value === 'Tapper' && t.checked === true) {
-			setChecked('perk_12', true);
-			perk.Forester = true;
-		} else if  (t.value === 'Tiller' && t.checked === false) {
-			setChecked('perk_4', false);
-			perk.Artisan = false;
-		} else if  (t.value === 'Artisan' && t.checked === true) {
-			setChecked('perk_1', true);
-			perk.Tiller = true;
-		} 
-		calculateScore(true);
+		var PNAMES = { 0: 'Rancher', 1: 'Tiller', 4: 'Artisan', 6: 'Fisher', 8: 'Angler' },
+			active = cook_profs.filter(function (p) { return PNAMES[p]; }).map(function (p) { return PNAMES[p]; });
+		out += '<p class="note">Ingredient prices include item quality' +
+			(active.length ? ' and your ' + active.join(', ') + ' profession' + (active.length > 1 ? 's' : '') : '') +
+			'. Professions do not change what cooked dishes sell for.</p>';
+		$id('cooking_result').innerHTML = out;
 	}
 
-	function changeProfitMargin(evt) {
-		var t = evt.target;
-		var n = Number(t.value);
-		if (n < 0) {
-			n = 0;
-		} else if (n > 1) {
-			n = 1;
-		}
-		perk.DifficultyModifier = n;
-		t.value = n.toFixed(2);
-		calculateScore(true);
+	function runCooking() {
+		var recipes = knownRecipes(),
+			objects = cookObjects(),
+			btn = $id('cooking_button');
+		btn.disabled = true;
+		$id('cooking_result').innerHTML = '<p>Solving...</p>';
+		Promise.resolve().then(function () {
+			return RecipeOptimizer.optimize(recipes, objects, cook_qual, {
+				countIngredientCost: $id('count_ingredient_cost').checked,
+				professions: cook_profs
+			});
+		}).then(function (res) {
+			renderCooking(res, recipes, objects);
+		}).catch(function (err) {
+			$id('cooking_result').innerHTML = '<span class="error">Could not solve: ' + esc(err.message || err) + '</span>';
+		}).then(function () {
+			btn.disabled = false;
+		});
 	}
 
-	function refreshItem(evt) {
-		var t = evt.target,
-			re = /^item_(\d+)_/,
-			n = re.exec(t.id);
-		if (typeof(n) !== "undefined") {
-			var sid = $id("item_" + n[1] + "_name").value,
-				qual = Number($id("item_" + n[1] + "_qual").value),
-				pts = 0,
-				fair_cat = 8;
-			if (sid === 'none') {
-				// No item, so reset category, points & location
-				$id("item_" + n[1] + "_cat").value = "(No Category)";
-				$id("item_" + n[1] + "_pts").value = "0 pts";
-				$id("item_" + n[1] + "_loc").value = "(Location info if analyzing a save)";
+	$id('file_select').addEventListener('change', handleFileSelect, false);
+	$id('cooking_button').addEventListener('click', runCooking);
+	each(document.querySelectorAll('.copy_path'), function (btn) {
+		btn.addEventListener('click', function () {
+			var path = btn.getAttribute('data-path');
+			function done() {
+				btn.textContent = 'Copied!';
+				setTimeout(function () { btn.textContent = 'Copy path'; }, 1500);
+			}
+			function fallback() {
+				var t = document.createElement('textarea');
+				t.value = path;
+				document.body.appendChild(t);
+				t.select();
+				try { document.execCommand('copy'); done(); } catch (e) { btn.textContent = 'Copy failed'; }
+				document.body.removeChild(t);
+			}
+			if (navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(path).then(done, fallback);
 			} else {
-				if (obj_info.hasOwnProperty(sid)) {
-					fair_cat = obj_info[sid].fair_cat;
-				}
-				$id("item_" + n[1] + "_cat").value = cat_name[fair_cat];
-				pts = calculateItemScore({ 'id': sid, 'price': obj_info[sid].price, 'real_cat': obj_info[sid].real_cat, 'qual': qual });
-				$id("item_" + n[1] + "_pts").value = pts + " pts";
-				$id("item_" + n[1] + "_loc").value = "(Manual item selection)";
+				fallback();
 			}
-		}
-		calculateScore(false);
-	}
-
-	function calculateItemScore(o) {
-		// Primary logic from StardewValley.Event.lewisDoneJudgingGrange()
-		var this_score = o.qual + 1,
-			price = adjustPrice(o.id, o.price, o.real_cat, o.qual);
-		if (price >= 20) { this_score++; }
-		if (price >= 90) { this_score++; }
-		if (price >= 200) { this_score++; }
-		if (price >= 300 && o.qual < 2) { this_score++; }
-		if (price >= 400 && o.qual < 1) { this_score++; }
-		return this_score;
-	}
-	
-	function calculateScore(forceItemScores) {
-		var summary,
-			score = 14,
-			blanks = 0,
-			score_num = 0,
-			cat_seen = {},
-			num_cat = 0,
-			score_cat = 0,
-			qual_name = ["No Star", "Silver", "Gold", "", "Iridium"],
-			output = '<table class="output"><thead><tr><th class="details" colspan="2">Scoring Details</th><th class="score">Points</th></thead><tbody>';
-		for (var i = 1; i < 10; i++) {
-			var this_score = 0,
-				qual = Number($id("item_"+i+"_qual").value),
-				sid = $id("item_"+i+"_name").value,
-				dname = "Unknown mod item",
-				cat = 8,
-				price = 0,
-				real_cat = 0;
-			if (sid === 'none') {
-				blanks++;
-				output += '<tr><td>' + 'Item ' + i + '</td><td> (No Item) </td><td>0</td></tr>';
-			} else {
-				if (obj_info.hasOwnProperty(sid)) {
-					cat = obj_info[sid].fair_cat;
-					price = obj_info[sid].price;
-					real_cat = obj_info[sid].real_cat;
-					dname = wikify(sid);
-				} else {
-					if ($id("item_"+i+"_dname").value !== '') {
-						dname = $id("item_"+i+"_dname").value;
-					}
-					// Determining category for mod items since they are not in obj_info
-					for (var j=0; j < 9; j++) {
-						if ($id("item_"+i+"_cat").value === cat_name[j]) {
-							cat = j;
-							break;
-						}
-					}
-				}
-				if (cat !== 8) {
-					cat_seen[cat] = 1;
-				}
-				if (forceItemScores) {
-					$id("item_"+i+"_pts").value = calculateItemScore({ 'id': sid, 'price': price, 'real_cat': real_cat, 'qual': qual }) + " pts";
-				}
-				var re = /^(\d+) /,
-					n = re.exec($id("item_"+i+"_pts").value);
-				if (typeof(n) !== "undefined") {
-					this_score = Number(n[1]);
-				}
-				output += '<tr><td>' + 'Item ' + i + '</td><td>' + dname + ' (' + qual_name[qual] + ')' + '</td><td>' + this_score + '</td></tr>';
-				score += this_score;
-			}
-			
-		}
-		score_num = (9 - 2 * blanks);
-		output += '<tr><td colspan="2">Number of items (' + (9 - blanks) + '/9)</td><td>' + score_num + '</td></tr>';
-		score += score_num;
-		num_cat = Object.keys(cat_seen).length;
-		score_cat = Math.min(30, num_cat * 5);
-		output += '<tr><td colspan="2">Number of categories (' + num_cat + '/6)</td><td>' + score_cat + '</td></tr>';
-		score += score_cat;
-		output += '<tr><td colspan="2">Free points</td><td>14</td></tr>';
-		output += '<tr><th class="total" colspan="2">Total</th><th class="total">' + score + '</th></tr>';
-		output += "</thead></table>";
-		summary = '<p>This display will earn <span class="pts">' + score + " points</span>, which is enough for ";
-		if (score >= 90) {
-			summary += ' <span class="pts">first place</span> and <span class="pts">1000 star tokens</span>!';
-		} else if (score >= 75) {
-			summary += ' <span class="pts">second place</span> and <span class="pts">500 star tokens</span>. ' +
-				(90-score) + ' more points are needed to get first place.' ;
-		} else if (score >= 60) {
-			summary += ' <span class="pts">third place</span> and <span class="pts">200 star tokens</span>. ' +
-				(75-score) + ' more points are needed for second place, and ' +
-				(90-score) + ' more points are needed to get first place.' ;
-		} else {
-			summary += ' <span class="pts">fourth place</span> and <span class="pts">50 star tokens.</span> ' +
-				(60-score) + ' more points are needed for third place, ' + 
-				(75-score) + ' more points are needed for second place, and ' +
-				(90-score) + ' more points are needed to get first place.' ;
-		}
-		summary += "</p>";
-		
-		var summaryEl = $id("score_summary");
-		summaryEl.innerHTML = summary + output;
-		show(summaryEl);
-	}
-	
-	function init() {
-		var container = $id('item_entry');
-		container.insertAdjacentHTML('beforeend', '<h3 class="form_header">Items</h3>');
-		
-		for (var i = 1; i < 10; i++ ) {
-			var stuff = '<fieldset id="item_' + i + 'set"><legend>Item ' + i + '</legend>';
-			stuff += '<select class="quality" id="item_' + i + '_qual"></select>';
-			stuff += ' <select class="item" id="item_' + i + '_name"></select>';
-			stuff += ' <input type="hidden" class="category" id="item_' + i + '_dname" value="">';
-			stuff += ' <input type="text" class="category" id="item_' + i + '_cat" value="(No Category)">';
-			stuff += ' <input type="text" class="item_pts" id="item_' + i + '_pts" value="0 pts">';
-			stuff += ' <input type="text" class="location" id="item_' + i + '_loc" value="(Location info if analyzing a save)"></fieldset>';
-			container.insertAdjacentHTML('beforeend', stuff);
-		}
-		
-		// Paste data structure here
-		var data = [
-			{ id: 'none', text: '(No Item)' },
-			{ id: 'cat_0', text: 'Animal Prod.', children: [
-				{ id: 442, text:'Duck Egg' },
-				{ id: 444, text:'Duck Feather' },
-				{ id: 180, text:'Egg (Brown)' },
-				{ id: 176, text:'Egg (White)' },
-				{ id: 436, text:'Goat Milk' },
-				{ id: 928, text:'Golden Egg' },
-				{ id: 438, text:'L. Goat Milk' },
-				{ id: 182, text:'Large Egg (Brown)' },
-				{ id: 174, text:'Large Egg (White)' },
-				{ id: 186, text:'Large Milk' },
-				{ id: 184, text:'Milk' },
-				{ id: 289, text:'Ostrich Egg' },
-				{ id: 446, text:'Rabbit\'s Foot' },
-				{ id: 305, text:'Void Egg' },
-				{ id: 440, text:'Wool' },
-			]},
-			{ id: 'cat_1', text: 'Artisan Goods', children: [
-				{ id: "447_705", text:'Aged Albacore Roe' },
-				{ id: "447_129", text:'Aged Anchovy Roe' },
-				{ id: "447_800", text:'Aged Blobfish Roe' },
-				{ id: "447_838", text:'Aged Blue Discus Roe' },
-				{ id: "447_132", text:'Aged Bream Roe' },
-				{ id: "447_700", text:'Aged Bullhead Roe' },
-				{ id: "447_142", text:'Aged Carp Roe' },
-				{ id: "447_143", text:'Aged Catfish Roe' },
-				{ id: "447_702", text:'Aged Chub Roe' },
-				{ id: "447_718", text:'Aged Cockle Roe' },
-				{ id: "447_717", text:'Aged Crab Roe' },
-				{ id: "447_716", text:'Aged Crayfish Roe' },
-				{ id: "447_704", text:'Aged Dorado Roe' },
-				{ id: "447_148", text:'Aged Eel Roe' },
-				{ id: "447_267", text:'Aged Flounder Roe' },
-				{ id: "447_156", text:'Aged Ghostfish Roe' },
-				{ id: "447_902", text:'Aged Glacierfish Jr. Roe' },
-				{ id: "447_708", text:'Aged Halibut Roe' },
-				{ id: "447_147", text:'Aged Herring Roe' },
-				{ id: "447_161", text:'Aged Ice Pip Roe' },
-				{ id: "447_136", text:'Aged Largemouth Bass Roe' },
-				{ id: "447_162", text:'Aged Lava Eel Roe' },
-				{ id: "447_900", text:'Aged Legend II Roe' },
-				{ id: "447_707", text:'Aged Lingcod Roe' },
-				{ id: "447_837", text:'Aged Lionfish Roe' },
-				{ id: "447_715", text:'Aged Lobster Roe' },
-				{ id: "447_269", text:'Aged Midnight Carp Roe' },
-				{ id: "447_798", text:'Aged Midnight Squid Roe' },
-				{ id: "447_899", text:'Aged Ms. Angler Roe' },
-				{ id: "447_719", text:'Aged Mussel Roe' },
-				{ id: "447_149", text:'Aged Octopus Roe' },
-				{ id: "447_723", text:'Aged Oyster Roe' },
-				{ id: "447_141", text:'Aged Perch Roe' },
-				{ id: "447_722", text:'Aged Periwinkle Roe' },
-				{ id: "447_144", text:'Aged Pike Roe' },
-				{ id: "447_128", text:'Aged Pufferfish Roe' },
-				{ id: "447_901", text:'Aged Radioactive Carp Roe' },
-				{ id: "447_138", text:'Aged Rainbow Trout Roe' },
-				{ id: "447_146", text:'Aged Red Mullet Roe' },
-				{ id: "447_150", text:'Aged Red Snapper Roe' },
-				{ id: 447, text:'Aged Roe (Generic)' },
-				{ id: "447_139", text:'Aged Salmon Roe' },
-				{ id: "447_164", text:'Aged Sandfish Roe' },
-				{ id: "447_131", text:'Aged Sardine Roe' },
-				{ id: "447_165", text:'Aged Scorpion Carp Roe' },
-				{ id: "447_154", text:'Aged Sea Cucumber Roe' },
-				{ id: "447_706", text:'Aged Shad Roe' },
-				{ id: "447_720", text:'Aged Shrimp Roe' },
-				{ id: "447_796", text:'Aged Slimejack Roe' },
-				{ id: "447_137", text:'Aged Smallmouth Bass Roe' },
-				{ id: "447_721", text:'Aged Snail Roe' },
-				{ id: "447_898", text:'Aged Son of Crimsonfish Roe' },
-				{ id: "447_799", text:'Aged Spook Fish Roe' },
-				{ id: "447_151", text:'Aged Squid Roe' },
-				{ id: "447_836", text:'Aged Stingray Roe' },
-				{ id: "447_158", text:'Aged Stonefish Roe' },
-				{ id: "447_145", text:'Aged Sunfish Roe' },
-				{ id: "447_155", text:'Aged Super Cucumber Roe' },
-				{ id: "447_699", text:'Aged Tiger Trout Roe' },
-				{ id: "447_701", text:'Aged Tilapia Roe' },
-				{ id: "447_130", text:'Aged Tuna Roe' },
-				{ id: "447_795", text:'Aged Void Salmon Roe' },
-				{ id: "447_140", text:'Aged Walleye Roe' },
-				{ id: "447_734", text:'Aged Woodskip Roe' },
-				{ id: "350_300", text:'Amaranth Juice' },
-				{ id: "344_454", text:'Ancient Fruit Jelly' },
-				{ id: "348_454", text:'Ancient Fruit Wine' },
-				{ id: "344_613", text:'Apple Jelly' },
-				{ id: "348_613", text:'Apple Wine' },
-				{ id: "344_634", text:'Apricot Jelly' },
-				{ id: "348_634", text:'Apricot Wine' },
-				{ id: "350_274", text:'Artichoke Juice' },
-				{ id: "344_91", text:'Banana Jelly' },
-				{ id: "348_91", text:'Banana Wine' },
-				{ id: 346, text:'Beer' },
-				{ id: "350_284", text:'Beet Juice' },
-				{ id: "344_410", text:'Blackberry Jelly' },
-				{ id: "348_410", text:'Blackberry Wine' },
-				{ id: "340_597", text:'Blue Jazz Honey' },
-				{ id: "344_258", text:'Blueberry Jelly' },
-				{ id: "348_258", text:'Blueberry Wine' },
-				{ id: "350_278", text:'Bok Choy Juice' },
-				{ id: "344_90", text:'Cactus Fruit Jelly' },
-				{ id: "348_90", text:'Cactus Fruit Wine' },
-				{ id: "350_190", text:'Cauliflower Juice' },
-				{ id: 445, text:'Caviar' },
-				{ id: 424, text:'Cheese' },
-				{ id: "344_638", text:'Cherry Jelly' },
-				{ id: "348_638", text:'Cherry Wine' },
-				{ id: 428, text:'Cloth' },
-				{ id: "344_88", text:'Coconut Jelly' },
-				{ id: "348_88", text:'Coconut Wine' },
-				{ id: "350_270", text:'Corn Juice' },
-				{ id: "344_282", text:'Cranberries Jelly' },
-				{ id: "348_282", text:'Cranberries Wine' },
-				{ id: "340_418", text:'Crocus Honey' },
-				{ id: "344_414", text:'Crystal Fruit Jelly' },
-				{ id: "348_414", text:'Crystal Fruit Wine' },
-				{ id: 807, text:'Dinosaur Mayonnaise' },
-				{ id: 307, text:'Duck Mayonnaise' },
-				{ id: "350_272", text:'Eggplant Juice' },
-				{ id: "340_595", text:'Fairy Rose Honey' },
-				{ id: "350_259", text:'Fiddlehead Fern Juice' },
-				{ id: "350_248", text:'Garlic Juice' },
-				{ id: 426, text:'Goat Cheese' },
-				{ id: "344_398", text:'Grape Jelly' },
-				{ id: "348_398", text:'Grape Wine' },
-				{ id: "350_188", text:'Green Bean Juice' },
-				{ id: 614, text:'Green Tea' },
-				{ id: "344_260", text:'Hot Pepper Jelly' },
-				{ id: "348_260", text:'Hot Pepper Wine' },
-				{ id: 344, text:'Jelly (Generic)' },
-				{ id: 350, text:'Juice (Generic)' },
-				{ id: "350_250", text:'Kale Juice' },
-				{ id: "344_834", text:'Mango Jelly' },
-				{ id: "348_834", text:'Mango Wine' },
-				{ id: 306, text:'Mayonnaise' },
-				{ id: 459, text:'Mead' },
-				{ id: "344_254", text:'Melon Jelly' },
-				{ id: "348_254", text:'Melon Wine' },
-				{ id: "344_635", text:'Orange Jelly' },
-				{ id: "348_635", text:'Orange Wine' },
-				{ id: 303, text:'Pale Ale' },
-				{ id: "350_24", text:'Parsnip Juice' },
-				{ id: "344_636", text:'Peach Jelly' },
-				{ id: "348_636", text:'Peach Wine' },
-				{ id: "342_300", text:'Pickled Amaranth' },
-				{ id: "342_274", text:'Pickled Artichoke' },
-				{ id: "342_284", text:'Pickled Beet' },
-				{ id: "342_278", text:'Pickled Bok Choy' },
-				{ id: "342_190", text:'Pickled Cauliflower' },
-				{ id: "342_270", text:'Pickled Corn' },
-				{ id: "342_272", text:'Pickled Eggplant' },
-				{ id: "342_259", text:'Pickled Fiddlehead Fern' },
-				{ id: "342_248", text:'Pickled Garlic' },
-				{ id: "342_188", text:'Pickled Green Bean' },
-				{ id: "342_304", text:'Pickled Hops' },
-				{ id: "342_250", text:'Pickled Kale' },
-				{ id: "342_24", text:'Pickled Parsnip' },
-				{ id: "342_192", text:'Pickled Potato' },
-				{ id: "342_276", text:'Pickled Pumpkin' },
-				{ id: "342_264", text:'Pickled Radish' },
-				{ id: "342_266", text:'Pickled Red Cabbage' },
-				{ id: "342_830", text:'Pickled Taro Root' },
-				{ id: "342_815", text:'Pickled Tea Leaves' },
-				{ id: "342_256", text:'Pickled Tomato' },
-				{ id: "342_271", text:'Pickled Unmilled Rice' },
-				{ id: "342_262", text:'Pickled Wheat' },
-				{ id: "342_280", text:'Pickled Yam' },
-				{ id: 342, text:'Pickles (Generic)' },
-				{ id: "344_832", text:'Pineapple Jelly' },
-				{ id: "348_832", text:'Pineapple Wine' },
-				{ id: "344_637", text:'Pomegranate Jelly' },
-				{ id: "348_637", text:'Pomegranate Wine' },
-				{ id: "340_376", text:'Poppy Honey' },
-				{ id: "350_192", text:'Potato Juice' },
-				{ id: "350_276", text:'Pumpkin Juice' },
-				{ id: "344_889", text:'Qi Fruit Jelly' },
-				{ id: "348_889", text:'Qi Fruit Wine' },
-				{ id: "350_264", text:'Radish Juice' },
-				{ id: "350_266", text:'Red Cabbage Juice' },
-				{ id: "344_252", text:'Rhubarb Jelly' },
-				{ id: "348_252", text:'Rhubarb Wine' },
-				{ id: "344_296", text:'Salmonberry Jelly' },
-				{ id: "348_296", text:'Salmonberry Wine' },
-				{ id: "344_396", text:'Spice Berry Jelly' },
-				{ id: "348_396", text:'Spice Berry Wine' },
-				{ id: "344_268", text:'Starfruit Jelly' },
-				{ id: "348_268", text:'Starfruit Wine' },
-				{ id: "344_400", text:'Strawberry Jelly' },
-				{ id: "348_400", text:'Strawberry Wine' },
-				{ id: "340_593", text:'Summer Spangle Honey' },
-				{ id: "340_421", text:'Sunflower Honey' },
-				{ id: "340_402", text:'Sweet Pea Honey' },
-				{ id: "350_830", text:'Taro Root Juice' },
-				{ id: "350_815", text:'Tea Leaves Juice' },
-				{ id: "350_256", text:'Tomato Juice' },
-				{ id: 432, text:'Truffle Oil' },
-				{ id: "340_591", text:'Tulip Honey' },
-				{ id: "350_271", text:'Unmilled Rice Juice' },
-				{ id: 308, text:'Void Mayonnaise' },
-				{ id: 340, text:'Wild Honey' },
-				{ id: "344_406", text:'Wild Plum Jelly' },
-				{ id: "348_406", text:'Wild Plum Wine' },
-				{ id: 348, text:'Wine (Generic)' },
-				{ id: "350_280", text:'Yam Juice' },
-			]},
-			{ id: 'cat_2', text: 'Cooked Items', children: [
-				{ id: 456, text:'Algae Soup' },
-				{ id: 605, text:'Artichoke Dip' },
-				{ id: 235, text:'Autumn\'s Bounty' },
-				{ id: 198, text:'Baked Fish' },
-				{ id: 904, text:'Banana Pudding' },
-				{ id: 207, text:'Bean Hotpot' },
-				{ id: 611, text:'Blackberry Cobbler' },
-				{ id: 234, text:'Blueberry Tart' },
-				{ id: 216, text:'Bread' },
-				{ id: 618, text:'Bruschetta' },
-				{ id: 209, text:'Carp Surprise' },
-				{ id: 197, text:'Cheese Cauliflower' },
-				{ id: 220, text:'Chocolate Cake' },
-				{ id: 727, text:'Chowder' },
-				{ id: 648, text:'Coleslaw' },
-				{ id: 201, text:'Complete Breakfast' },
-				{ id: 223, text:'Cookie' },
-				{ id: 732, text:'Crab Cakes' },
-				{ id: 612, text:'Cranberry Candy' },
-				{ id: 238, text:'Cranberry Sauce' },
-				{ id: 214, text:'Crispy Bass' },
-				{ id: 242, text:'Dish O\' The Sea' },
-				{ id: 231, text:'Eggplant Parmesan' },
-				{ id: 729, text:'Escargot' },
-				{ id: 240, text:'Farmer\'s Lunch' },
-				{ id: 649, text:'Fiddlehead Risotto' },
-				{ id: 728, text:'Fish Stew' },
-				{ id: 213, text:'Fish Taco' },
-				{ id: 202, text:'Fried Calamari' },
-				{ id: 225, text:'Fried Eel' },
-				{ id: 194, text:'Fried Egg' },
-				{ id: 205, text:'Fried Mushroom' },
-				{ id: 610, text:'Fruit Salad' },
-				{ id: 903, text:'Ginger Ale' },
-				{ id: 208, text:'Glazed Yams' },
-				{ id: 210, text:'Hashbrowns' },
-				{ id: 233, text:'Ice Cream' },
-				{ id: 773, text:'Life Elixir' },
-				{ id: 730, text:'Lobster Bisque' },
-				{ id: 204, text:'Lucky Lunch' },
-				{ id: 279, text:'Magic Rock Candy' },
-				{ id: 228, text:'Maki Roll' },
-				{ id: 905, text:'Mango Sticky Rice' },
-				{ id: 731, text:'Maple Bar' },
-				{ id: 243, text:'Miner\'s Treat' },
-				{ id: 772, text:'Oil of Garlic' },
-				{ id: 195, text:'Omelet' },
-				{ id: 457, text:'Pale Broth' },
-				{ id: 211, text:'Pancakes' },
-				{ id: 199, text:'Parsnip Soup' },
-				{ id: 215, text:'Pepper Poppers' },
-				{ id: 221, text:'Pink Cake' },
-				{ id: 206, text:'Pizza' },
-				{ id: 873, text:'Piña Colada' },
-				{ id: 604, text:'Plum Pudding' },
-				{ id: 906, text:'Poi' },
-				{ id: 651, text:'Poppyseed Muffin' },
-				{ id: 608, text:'Pumpkin Pie' },
-				{ id: 236, text:'Pumpkin Soup' },
-				{ id: 609, text:'Radish Salad' },
-				{ id: 230, text:'Red Plate' },
-				{ id: 222, text:'Rhubarb Pie' },
-				{ id: 232, text:'Rice Pudding' },
-				{ id: 607, text:'Roasted Hazelnuts' },
-				{ id: 244, text:'Roots Platter' },
-				{ id: 196, text:'Salad' },
-				{ id: 212, text:'Salmon Dinner' },
-				{ id: 227, text:'Sashimi' },
-				{ id: 265, text:'Seafoam Pudding' },
-				{ id: 733, text:'Shrimp Cocktail' },
-				{ id: 224, text:'Spaghetti' },
-				{ id: 226, text:'Spicy Eel' },
-				{ id: 921, text:'Squid Ink Ravioli' },
-				{ id: 606, text:'Stir Fry' },
-				{ id: 203, text:'Strange Bun' },
-				{ id: 239, text:'Stuffing' },
-				{ id: 237, text:'Super Meal' },
-				{ id: 241, text:'Survival Burger' },
-				{ id: 218, text:'Tom Kha Soup' },
-				{ id: 229, text:'Tortilla' },
-				{ id: 253, text:'Triple Shot Espresso' },
-				{ id: 907, text:'Tropical Curry' },
-				{ id: 219, text:'Trout Soup' },
-				{ id: 200, text:'Vegetable Medley' },
-			]},
-			{ id: 'cat_3', text: 'Fish', children: [
-				{ id: 705, text:'Albacore' },
-				{ id: 129, text:'Anchovy' },
-				{ id: 160, text:'Angler' },
-				{ id: 800, text:'Blobfish' },
-				{ id: 838, text:'Blue Discus' },
-				{ id: 132, text:'Bream' },
-				{ id: 700, text:'Bullhead' },
-				{ id: 142, text:'Carp' },
-				{ id: 143, text:'Catfish' },
-				{ id: 702, text:'Chub' },
-				{ id: 718, text:'Cockle' },
-				{ id: 717, text:'Crab' },
-				{ id: 716, text:'Crayfish' },
-				{ id: 159, text:'Crimsonfish' },
-				{ id: 704, text:'Dorado' },
-				{ id: 148, text:'Eel' },
-				{ id: 267, text:'Flounder' },
-				{ id: 156, text:'Ghostfish' },
-				{ id: 775, text:'Glacierfish' },
-				{ id: 902, text:'Glacierfish Jr.' },
-				{ id: 708, text:'Halibut' },
-				{ id: 147, text:'Herring' },
-				{ id: 161, text:'Ice Pip' },
-				{ id: 136, text:'Largemouth Bass' },
-				{ id: 162, text:'Lava Eel' },
-				{ id: 163, text:'Legend' },
-				{ id: 900, text:'Legend II' },
-				{ id: 707, text:'Lingcod' },
-				{ id: 837, text:'Lionfish' },
-				{ id: 715, text:'Lobster' },
-				{ id: 269, text:'Midnight Carp' },
-				{ id: 798, text:'Midnight Squid' },
-				{ id: 899, text:'Ms. Angler' },
-				{ id: 719, text:'Mussel' },
-				{ id: 682, text:'Mutant Carp' },
-				{ id: 149, text:'Octopus' },
-				{ id: 723, text:'Oyster' },
-				{ id: 141, text:'Perch' },
-				{ id: 722, text:'Periwinkle' },
-				{ id: 144, text:'Pike' },
-				{ id: 128, text:'Pufferfish' },
-				{ id: 901, text:'Radioactive Carp' },
-				{ id: 138, text:'Rainbow Trout' },
-				{ id: 146, text:'Red Mullet' },
-				{ id: 150, text:'Red Snapper' },
-				{ id: 139, text:'Salmon' },
-				{ id: 164, text:'Sandfish' },
-				{ id: 131, text:'Sardine' },
-				{ id: 165, text:'Scorpion Carp' },
-				{ id: 154, text:'Sea Cucumber' },
-				{ id: 706, text:'Shad' },
-				{ id: 720, text:'Shrimp' },
-				{ id: 796, text:'Slimejack' },
-				{ id: 137, text:'Smallmouth Bass' },
-				{ id: 721, text:'Snail' },
-				{ id: 898, text:'Son of Crimsonfish' },
-				{ id: 799, text:'Spook Fish' },
-				{ id: 151, text:'Squid' },
-				{ id: 836, text:'Stingray' },
-				{ id: 158, text:'Stonefish' },
-				{ id: 698, text:'Sturgeon' },
-				{ id: 145, text:'Sunfish' },
-				{ id: 155, text:'Super Cucumber' },
-				{ id: 699, text:'Tiger Trout' },
-				{ id: 701, text:'Tilapia' },
-				{ id: 130, text:'Tuna' },
-				{ id: 795, text:'Void Salmon' },
-				{ id: 140, text:'Walleye' },
-				{ id: 734, text:'Woodskip' },
-			]},
-			{ id: 'cat_4', text: 'Forage/Flowers', children: [
-				{ id: 597, text:'Blue Jazz' },
-				{ id: 78, text:'Cave Carrot' },
-				{ id: 281, text:'Chanterelle' },
-				{ id: 404, text:'Common Mushroom' },
-				{ id: 418, text:'Crocus' },
-				{ id: 18, text:'Daffodil' },
-				{ id: 22, text:'Dandelion' },
-				{ id: 595, text:'Fairy Rose' },
-				{ id: 829, text:'Ginger' },
-				{ id: 408, text:'Hazelnut' },
-				{ id: 283, text:'Holly' },
-				{ id: 20, text:'Leek' },
-				{ id: 851, text:'Magma Cap' },
-				{ id: 724, text:'Maple Syrup' },
-				{ id: 257, text:'Morel' },
-				{ id: 725, text:'Oak Resin' },
-				{ id: 726, text:'Pine Tar' },
-				{ id: 376, text:'Poppy' },
-				{ id: 422, text:'Purple Mushroom' },
-				{ id: 420, text:'Red Mushroom' },
-				{ id: 92, text:'Sap' },
-				{ id: 416, text:'Snow Yam' },
-				{ id: 399, text:'Spring Onion' },
-				{ id: 593, text:'Summer Spangle' },
-				{ id: 421, text:'Sunflower' },
-				{ id: 402, text:'Sweet Pea' },
-				{ id: 591, text:'Tulip' },
-				{ id: 16, text:'Wild Horseradish' },
-				{ id: 412, text:'Winter Root' },
-			]},
-			{ id: 'cat_5', text: 'Fruits', children: [
-				{ id: 454, text:'Ancient Fruit' },
-				{ id: 613, text:'Apple' },
-				{ id: 634, text:'Apricot' },
-				{ id: 91, text:'Banana' },
-				{ id: 410, text:'Blackberry' },
-				{ id: 258, text:'Blueberry' },
-				{ id: 90, text:'Cactus Fruit' },
-				{ id: 638, text:'Cherry' },
-				{ id: 88, text:'Coconut' },
-				{ id: 282, text:'Cranberries' },
-				{ id: 414, text:'Crystal Fruit' },
-				{ id: 398, text:'Grape' },
-				{ id: 260, text:'Hot Pepper' },
-				{ id: 834, text:'Mango' },
-				{ id: 254, text:'Melon' },
-				{ id: 635, text:'Orange' },
-				{ id: 636, text:'Peach' },
-				{ id: 832, text:'Pineapple' },
-				{ id: 637, text:'Pomegranate' },
-				{ id: 889, text:'Qi Fruit' },
-				{ id: 252, text:'Rhubarb' },
-				{ id: 296, text:'Salmonberry' },
-				{ id: 396, text:'Spice Berry' },
-				{ id: 268, text:'Starfruit' },
-				{ id: 400, text:'Strawberry' },
-				{ id: 406, text:'Wild Plum' },
-			]},
-			{ id: 'cat_6', text: 'Gems/Minerals', children: [
-				{ id: 541, text:'Aerinite' },
-				{ id: 538, text:'Alamite' },
-				{ id: 66, text:'Amethyst' },
-				{ id: 62, text:'Aquamarine' },
-				{ id: 540, text:'Baryte' },
-				{ id: 570, text:'Basalt' },
-				{ id: 539, text:'Bixite' },
-				{ id: 542, text:'Calcite' },
-				{ id: 566, text:'Celestine' },
-				{ id: 72, text:'Diamond' },
-				{ id: 543, text:'Dolomite' },
-				{ id: 86, text:'Earth Crystal' },
-				{ id: 60, text:'Emerald' },
-				{ id: 544, text:'Esperite' },
-				{ id: 577, text:'Fairy Stone' },
-				{ id: 565, text:'Fire Opal' },
-				{ id: 82, text:'Fire Quartz' },
-				{ id: 545, text:'Fluorapatite' },
-				{ id: 84, text:'Frozen Tear' },
-				{ id: 546, text:'Geminite' },
-				{ id: 561, text:'Ghost Crystal' },
-				{ id: 569, text:'Granite' },
-				{ id: 547, text:'Helvite' },
-				{ id: 573, text:'Hematite' },
-				{ id: 70, text:'Jade' },
-				{ id: 549, text:'Jagoite' },
-				{ id: 548, text:'Jamborite' },
-				{ id: 563, text:'Jasper' },
-				{ id: 550, text:'Kyanite' },
-				{ id: 554, text:'Lemon Stone' },
-				{ id: 571, text:'Limestone' },
-				{ id: 551, text:'Lunarite' },
-				{ id: 552, text:'Malachite' },
-				{ id: 567, text:'Marble' },
-				{ id: 574, text:'Mudstone' },
-				{ id: 555, text:'Nekoite' },
-				{ id: 553, text:'Neptunite' },
-				{ id: 575, text:'Obsidian' },
-				{ id: 560, text:'Ocean Stone' },
-				{ id: 564, text:'Opal' },
-				{ id: 556, text:'Orpiment' },
-				{ id: 557, text:'Petrified Slime' },
-				{ id: 74, text:'Prismatic Shard' },
-				{ id: 559, text:'Pyrite' },
-				{ id: 80, text:'Quartz' },
-				{ id: 64, text:'Ruby' },
-				{ id: 568, text:'Sandstone' },
-				{ id: 576, text:'Slate' },
-				{ id: 572, text:'Soapstone' },
-				{ id: 578, text:'Star Shards' },
-				{ id: 558, text:'Thunder Egg' },
-				{ id: 562, text:'Tigerseye' },
-				{ id: 68, text:'Topaz' },
-			]},
-			{ id: 'cat_7', text: 'Vegetables', children: [
-				{ id: 300, text:'Amaranth' },
-				{ id: 274, text:'Artichoke' },
-				{ id: 284, text:'Beet' },
-				{ id: 278, text:'Bok Choy' },
-				{ id: 190, text:'Cauliflower' },
-				{ id: 270, text:'Corn' },
-				{ id: 272, text:'Eggplant' },
-				{ id: 259, text:'Fiddlehead Fern' },
-				{ id: 248, text:'Garlic' },
-				{ id: 188, text:'Green Bean' },
-				{ id: 304, text:'Hops' },
-				{ id: 250, text:'Kale' },
-				{ id: 24, text:'Parsnip' },
-				{ id: 192, text:'Potato' },
-				{ id: 276, text:'Pumpkin' },
-				{ id: 264, text:'Radish' },
-				{ id: 266, text:'Red Cabbage' },
-				{ id: 830, text:'Taro Root' },
-				{ id: 815, text:'Tea Leaves' },
-				{ id: 256, text:'Tomato' },
-				{ id: 271, text:'Unmilled Rice' },
-				{ id: 262, text:'Wheat' },
-				{ id: 280, text:'Yam' },
-			]},
-			{ id: 'cat_8', text: '(No Category)', children: [
-				{ id: 309, text:'Acorn' },
-				{ id: 867, text:'Advanced TV Remote' },
-				{ id: "812_705", text:'Albacore Roe' },
-				{ id: 299, text:'Amaranth Seeds' },
-				{ id: 587, text:'Amphibian Fossil' },
-				{ id: 117, text:'Anchor' },
-				{ id: "812_129", text:'Anchovy Roe' },
-				{ id: 103, text:'Ancient Doll' },
-				{ id: 123, text:'Ancient Drum' },
-				{ id: 114, text:'Ancient Seed' },
-				{ id: 499, text:'Ancient Seeds' },
-				{ id: 109, text:'Ancient Sword' },
-				{ id: 633, text:'Apple Sapling' },
-				{ id: 629, text:'Apricot Sapling' },
-				{ id: 868, text:'Arctic Shard' },
-				{ id: 101, text:'Arrowhead' },
-				{ id: 489, text:'Artichoke Seeds' },
-				{ id: 275, text:'Artifact Trove' },
-				{ id: 685, text:'Bait' },
-				{ id: 69, text:'Banana Sapling' },
-				{ id: 691, text:'Barbed Hook' },
-				{ id: 368, text:'Basic Fertilizer' },
-				{ id: 370, text:'Basic Retaining Soil' },
-				{ id: 767, text:'Bat Wing' },
-				{ id: 787, text:'Battery Pack' },
-				{ id: 473, text:'Bean Starter' },
-				{ id: 494, text:'Beet Seeds' },
-				{ id: 790, text:'Berry Basket' },
-				{ id: "812_800", text:'Blobfish Roe' },
-				{ id: "812_838", text:'Blue Discus Roe' },
-				{ id: 413, text:'Blue Slime Egg' },
-				{ id: 481, text:'Blueberry Seeds' },
-				{ id: 491, text:'Bok Choy Seeds' },
-				{ id: 287, text:'Bomb' },
-				{ id: 119, text:'Bone Flute' },
-				{ id: 881, text:'Bone Fragment' },
-				{ id: 458, text:'Bouquet' },
-				{ id: "812_132", text:'Bream Roe' },
-				{ id: 293, text:'Brick Floor' },
-				{ id: 171, text:'Broken CD' },
-				{ id: 170, text:'Broken Glasses' },
-				{ id: 684, text:'Bug Meat' },
-				{ id: 874, text:'Bug Steak' },
-				{ id: "812_700", text:'Bullhead Roe' },
-				{ id: 802, text:'Cactus Seeds' },
-				{ id: "812_142", text:'Carp Roe' },
-				{ id: "812_143", text:'Catfish Roe' },
-				{ id: 474, text:'Cauliflower Seeds' },
-				{ id: 286, text:'Cherry Bomb' },
-				{ id: 628, text:'Cherry Sapling' },
-				{ id: 105, text:'Chewing Stick' },
-				{ id: 113, text:'Chicken Statue' },
-				{ id: 100, text:'Chipped Amphora' },
-				{ id: "812_702", text:'Chub Roe' },
-				{ id: 848, text:'Cinder Shard' },
-				{ id: 372, text:'Clam' },
-				{ id: 330, text:'Clay' },
-				{ id: 382, text:'Coal' },
-				{ id: 411, text:'Cobblestone Path' },
-				{ id: "812_718", text:'Cockle Roe' },
-				{ id: 395, text:'Coffee' },
-				{ id: 433, text:'Coffee Bean' },
-				{ id: 926, text:'Cookout Kit' },
-				{ id: 334, text:'Copper Bar' },
-				{ id: 378, text:'Copper Ore' },
-				{ id: 393, text:'Coral' },
-				{ id: 695, text:'Cork Bobber' },
-				{ id: 487, text:'Corn Seeds' },
-				{ id: 710, text:'Crab Pot' },
-				{ id: "812_717", text:'Crab Roe' },
-				{ id: 493, text:'Cranberry Seeds' },
-				{ id: "812_716", text:'Crayfish Roe' },
-				{ id: 333, text:'Crystal Floor' },
-				{ id: 409, text:'Crystal Path' },
-				{ id: 856, text:'Curiosity Lure' },
-				{ id: 919, text:'Deluxe Fertilizer' },
-				{ id: 920, text:'Deluxe Retaining Soil' },
-				{ id: 466, text:'Deluxe Speed-Gro' },
-				{ id: 107, text:'Dinosaur Egg' },
-				{ id: "812_704", text:'Dorado Roe' },
-				{ id: 852, text:'Dragon Tooth' },
-				{ id: 687, text:'Dressed Spinner' },
-				{ id: 116, text:'Dried Starfish' },
-				{ id: 169, text:'Driftwood' },
-				{ id: 463, text:'Drum Block' },
-				{ id: 122, text:'Dwarf Gadget' },
-				{ id: 96, text:'Dwarf Scroll I' },
-				{ id: 97, text:'Dwarf Scroll II' },
-				{ id: 98, text:'Dwarf Scroll III' },
-				{ id: 99, text:'Dwarf Scroll IV' },
-				{ id: 121, text:'Dwarvish Helm' },
-				{ id: 875, text:'Ectoplasm' },
-				{ id: "812_148", text:'Eel Roe' },
-				{ id: 488, text:'Eggplant Seeds' },
-				{ id: 104, text:'Elvish Jewelry' },
-				{ id: 349, text:'Energy Tonic' },
-				{ id: 913, text:'Enricher' },
-				{ id: 441, text:'Explosive Ammo' },
-				{ id: 872, text:'Fairy Dust' },
-				{ id: 425, text:'Fairy Seeds' },
-				{ id: 497, text:'Fall Seeds' },
-				{ id: 771, text:'Fiber' },
-				{ id: 885, text:'Fiber Seeds' },
-				{ id: 403, text:'Field Snack' },
-				{ id: "812_267", text:'Flounder Roe' },
-				{ id: 464, text:'Flute Block' },
-				{ id: 823, text:'Fossilized Leg' },
-				{ id: 824, text:'Fossilized Ribs' },
-				{ id: 820, text:'Fossilized Skull' },
-				{ id: 821, text:'Fossilized Spine' },
-				{ id: 822, text:'Fossilized Tail' },
-				{ id: 536, text:'Frozen Geode' },
-				{ id: 896, text:'Galaxy Soul' },
-				{ id: 476, text:'Garlic Seeds' },
-				{ id: 325, text:'Gate' },
-				{ id: 535, text:'Geode' },
-				{ id: "812_156", text:'Ghostfish Roe' },
-				{ id: "812_902", text:'Glacierfish Jr. Roe' },
-				{ id: 118, text:'Glass Shards' },
-				{ id: 336, text:'Gold Bar' },
-				{ id: 384, text:'Gold Ore' },
-				{ id: 791, text:'Golden Coconut' },
-				{ id: 124, text:'Golden Mask' },
-				{ id: 373, text:'Golden Pumpkin' },
-				{ id: 125, text:'Golden Relic' },
-				{ id: 865, text:'Gourmet Tomato Salt' },
-				{ id: 301, text:'Grape Starter' },
-				{ id: 297, text:'Grass Starter' },
-				{ id: 407, text:'Gravel Path' },
-				{ id: 153, text:'Green Algae' },
-				{ id: 680, text:'Green Slime Egg' },
-				{ id: "812_708", text:'Halibut Roe' },
-				{ id: 709, text:'Hardwood' },
-				{ id: 298, text:'Hardwood Fence' },
-				{ id: 178, text:'Hay' },
-				{ id: "812_147", text:'Herring Roe' },
-				{ id: 302, text:'Hops Starter' },
-				{ id: 911, text:'Horse Flute' },
-				{ id: 918, text:'Hyper Speed-Gro' },
-				{ id: "812_161", text:'Ice Pip Roe' },
-				{ id: 337, text:'Iridium Bar' },
-				{ id: 386, text:'Iridium Ore' },
-				{ id: 645, text:'Iridium Sprinkler' },
-				{ id: 335, text:'Iron Bar' },
-				{ id: 324, text:'Iron Fence' },
-				{ id: 380, text:'Iron Ore' },
-				{ id: 746, text:'Jack-O-Lantern' },
-				{ id: 429, text:'Jazz Seeds' },
-				{ id: 167, text:'Joja Cola' },
-				{ id: 477, text:'Kale Seeds' },
-				{ id: "812_136", text:'Largemouth Bass Roe' },
-				{ id: "812_162", text:'Lava Eel Roe' },
-				{ id: 692, text:'Lead Bobber' },
-				{ id: "812_900", text:'Legend II Roe' },
-				{ id: "812_707", text:'Lingcod Roe' },
-				{ id: "812_837", text:'Lionfish Roe' },
-				{ id: "812_715", text:'Lobster Roe' },
-				{ id: 788, text:'Lost Axe' },
-				{ id: 30, text:'Lumber' },
-				{ id: 908, text:'Magic Bait' },
-				{ id: 537, text:'Magma Geode' },
-				{ id: 703, text:'Magnet' },
-				{ id: 292, text:'Mahogany Seed' },
-				{ id: 835, text:'Mango Sapling' },
-				{ id: 310, text:'Maple Seed' },
-				{ id: 288, text:'Mega Bomb' },
-				{ id: 479, text:'Melon Seeds' },
-				{ id: 460, text:'Mermaid\'s Pendant' },
-				{ id: "812_269", text:'Midnight Carp Roe' },
-				{ id: "812_798", text:'Midnight Squid Roe' },
-				{ id: 770, text:'Mixed Seeds' },
-				{ id: 879, text:'Monster Musk' },
-				{ id: 809, text:'Movie Ticket' },
-				{ id: "812_899", text:'Ms. Angler Roe' },
-				{ id: 827, text:'Mummified Bat' },
-				{ id: 828, text:'Mummified Frog' },
-				{ id: 351, text:'Muscle Remedy' },
-				{ id: 891, text:'Mushroom Tree Seed' },
-				{ id: "812_719", text:'Mussel Roe' },
-				{ id: 586, text:'Nautilus Fossil' },
-				{ id: 392, text:'Nautilus Shell' },
-				{ id: "812_149", text:'Octopus Roe' },
-				{ id: 247, text:'Oil' },
-				{ id: 749, text:'Omni Geode' },
-				{ id: 630, text:'Orange Sapling' },
-				{ id: 106, text:'Ornamental Fan' },
-				{ id: 191, text:'Ornate Necklace' },
-				{ id: "812_723", text:'Oyster Roe' },
-				{ id: 588, text:'Palm Fossil' },
-				{ id: 472, text:'Parsnip Seeds' },
-				{ id: 631, text:'Peach Sapling' },
-				{ id: 797, text:'Pearl' },
-				{ id: 482, text:'Pepper Seeds' },
-				{ id: "812_141", text:'Perch Roe' },
-				{ id: "812_722", text:'Periwinkle Roe' },
-				{ id: 897, text:'Pierre\'s Missing Stocklist' },
-				{ id: "812_144", text:'Pike Roe' },
-				{ id: 311, text:'Pine Cone' },
-				{ id: 833, text:'Pineapple Seeds' },
-				{ id: 870, text:'Pirate\'s Locket' },
-				{ id: 632, text:'Pomegranate Sapling' },
-				{ id: 453, text:'Poppy Seeds' },
-				{ id: 475, text:'Potato Seeds' },
-				{ id: 120, text:'Prehistoric Handaxe' },
-				{ id: 583, text:'Prehistoric Rib' },
-				{ id: 579, text:'Prehistoric Scapula' },
-				{ id: 581, text:'Prehistoric Skull' },
-				{ id: 580, text:'Prehistoric Tibia' },
-				{ id: 115, text:'Prehistoric Tool' },
-				{ id: 584, text:'Prehistoric Vertebra' },
-				{ id: 915, text:'Pressure Nozzle' },
-				{ id: 876, text:'Prismatic Jelly' },
-				{ id: "812_128", text:'Pufferfish Roe' },
-				{ id: 490, text:'Pumpkin Seeds' },
-				{ id: 439, text:'Purple Slime Egg' },
-				{ id: 890, text:'Qi Bean' },
-				{ id: 917, text:'Qi Seasoning' },
-				{ id: 877, text:'Quality Bobber' },
-				{ id: 369, text:'Quality Fertilizer' },
-				{ id: 371, text:'Quality Retaining Soil' },
-				{ id: 621, text:'Quality Sprinkler' },
-				{ id: 910, text:'Radioactive Bar' },
-				{ id: "812_901", text:'Radioactive Carp Roe' },
-				{ id: 909, text:'Radioactive Ore' },
-				{ id: 484, text:'Radish Seeds' },
-				{ id: 681, text:'Rain Totem' },
-				{ id: 394, text:'Rainbow Shell' },
-				{ id: "812_138", text:'Rainbow Trout Roe' },
-				{ id: 108, text:'Rare Disc' },
-				{ id: 347, text:'Rare Seed' },
-				{ id: 485, text:'Red Cabbage Seeds' },
-				{ id: "812_146", text:'Red Mullet Roe' },
-				{ id: 437, text:'Red Slime Egg' },
-				{ id: "812_150", text:'Red Snapper Roe' },
-				{ id: 338, text:'Refined Quartz' },
-				{ id: 478, text:'Rhubarb Seeds' },
-				{ id: 423, text:'Rice' },
-				{ id: 273, text:'Rice Shoot' },
-				{ id: 812, text:'Roe (Generic)' },
-				{ id: 840, text:'Rustic Plank Floor' },
-				{ id: 112, text:'Rusty Cog' },
-				{ id: 110, text:'Rusty Spoon' },
-				{ id: 111, text:'Rusty Spur' },
-				{ id: "812_139", text:'Salmon Roe' },
-				{ id: "812_164", text:'Sandfish Roe' },
-				{ id: "812_131", text:'Sardine Roe' },
-				{ id: "812_165", text:'Scorpion Carp Roe' },
-				{ id: "812_154", text:'Sea Cucumber Roe' },
-				{ id: 397, text:'Sea Urchin' },
-				{ id: 152, text:'Seaweed' },
-				{ id: "812_706", text:'Shad Roe' },
-				{ id: "812_720", text:'Shrimp Roe' },
-				{ id: 582, text:'Skeletal Hand' },
-				{ id: 585, text:'Skeletal Tail' },
-				{ id: "812_796", text:'Slimejack Roe' },
-				{ id: "812_137", text:'Smallmouth Bass Roe' },
-				{ id: "812_721", text:'Snail Roe' },
-				{ id: 825, text:'Snake Skull' },
-				{ id: 826, text:'Snake Vertebrae' },
-				{ id: 172, text:'Soggy Newspaper' },
-				{ id: 768, text:'Solar Essence' },
-				{ id: "812_898", text:'Son of Crimsonfish Roe' },
-				{ id: 455, text:'Spangle Seeds' },
-				{ id: 465, text:'Speed-Gro' },
-				{ id: 686, text:'Spinner' },
-				{ id: 94, text:'Spirit Torch' },
-				{ id: "812_799", text:'Spook Fish Roe' },
-				{ id: 495, text:'Spring Seeds' },
-				{ id: 599, text:'Sprinkler' },
-				{ id: 814, text:'Squid Ink' },
-				{ id: "812_151", text:'Squid Roe' },
-				{ id: 866, text:'Stardew Valley Rose' },
-				{ id: 434, text:'Stardrop' },
-				{ id: 486, text:'Starfruit Seeds' },
-				{ id: 415, text:'Stepping Stone Path' },
-				{ id: "812_836", text:'Stingray Roe' },
-				{ id: 95, text:'Stone' },
-				{ id: 390, text:'Stone' },
-				{ id: 323, text:'Stone Fence' },
-				{ id: 329, text:'Stone Floor' },
-				{ id: 841, text:'Stone Walkway Floor' },
-				{ id: "812_158", text:'Stonefish Roe' },
-				{ id: 126, text:'Strange Doll (Green)' },
-				{ id: 127, text:'Strange Doll (Yellow)' },
-				{ id: 401, text:'Straw Floor' },
-				{ id: 745, text:'Strawberry Seeds' },
-				{ id: "812_698", text:'Sturgeon Roe' },
-				{ id: 245, text:'Sugar' },
-				{ id: 496, text:'Summer Seeds' },
-				{ id: "812_145", text:'Sunfish Roe' },
-				{ id: 431, text:'Sunflower Seeds' },
-				{ id: "812_155", text:'Super Cucumber Roe' },
-				{ id: 417, text:'Sweet Gem Berry' },
-				{ id: 831, text:'Taro Tuber' },
-				{ id: 251, text:'Tea Sapling' },
-				{ id: 341, text:'Tea Set' },
-				{ id: 857, text:'Tiger Slime Egg' },
-				{ id: "812_699", text:'Tiger Trout Roe' },
-				{ id: "812_701", text:'Tilapia Roe' },
-				{ id: 480, text:'Tomato Seeds' },
-				{ id: 93, text:'Torch' },
-				{ id: 694, text:'Trap Bobber' },
-				{ id: 168, text:'Trash' },
-				{ id: 166, text:'Treasure Chest' },
-				{ id: 693, text:'Treasure Hunter' },
-				{ id: 805, text:'Tree Fertilizer' },
-				{ id: 589, text:'Trilobite' },
-				{ id: 71, text:'Trimmed Lucky Purple Shorts' },
-				{ id: 430, text:'Truffle' },
-				{ id: 427, text:'Tulip Bulb' },
-				{ id: "812_130", text:'Tuna Roe' },
-				{ id: 419, text:'Vinegar' },
-				{ id: 769, text:'Void Essence' },
-				{ id: 808, text:'Void Ghost Pendant' },
-				{ id: "812_795", text:'Void Salmon Roe' },
-				{ id: "812_140", text:'Walleye Roe' },
-				{ id: 864, text:'War Memento' },
-				{ id: 690, text:'Warp Totem: Beach' },
-				{ id: 261, text:'Warp Totem: Desert' },
-				{ id: 688, text:'Warp Totem: Farm' },
-				{ id: 886, text:'Warp Totem: Island' },
-				{ id: 689, text:'Warp Totem: Mountains' },
-				{ id: 331, text:'Weathered Floor' },
-				{ id: 246, text:'Wheat Flour' },
-				{ id: 483, text:'Wheat Seeds' },
-				{ id: 157, text:'White Algae' },
-				{ id: 774, text:'Wild Bait' },
-				{ id: 277, text:'Wilted Bouquet' },
-				{ id: 498, text:'Winter Seeds' },
-				{ id: 388, text:'Wood' },
-				{ id: 322, text:'Wood Fence' },
-				{ id: 328, text:'Wood Floor' },
-				{ id: 405, text:'Wood Path' },
-				{ id: "812_734", text:'Woodskip Roe' },
-				{ id: 869, text:'Wriggling Worm' },
-				{ id: 492, text:'Yam Seeds' },
-			]},
-			];
-
-		var qual = [
-			{ id: 0, text: 'No Star' },
-			{ id: 1, text: 'Silver' },
-			{ id: 2, text: 'Gold' },
-			{ id: 4, text: 'Iridium' },
-			];
-
-		each(document.querySelectorAll('select.quality'), function (e) { fillSelect(e, qual); });
-		each(document.querySelectorAll('select.item'), function (e) { fillSelect(e, data); });
-		each(document.querySelectorAll('select'), function (e) { e.addEventListener('change', refreshItem); });
-		$id("profit_margin").addEventListener('change', changeProfitMargin);
-		each(document.querySelectorAll("input[type='checkbox']"), function (e) { e.addEventListener('change', refreshPerks); });
-		each(document.querySelectorAll('.category, .item_pts, .location'), function (e) { e.disabled = true; });
-
-		each(document.querySelectorAll('.collapsible > button'), function (e) { e.addEventListener('click', toggleVisible); });
-	}
-
-	// window.onload fires after the DOM is ready, so we can initialize directly.
-	init();
+		});
+	});
+	show($id('input-container'));
 };
 
 perk = {

@@ -1,11 +1,11 @@
 <!DOCTYPE html>
 <html>
 <head>
-<title>Stardew Fair Helper</title>
+<title>Stardew Cooking Optimizer</title>
 
 <meta charset="UTF-8" />
-<meta property="og:title" content="Stardew Fair Helper" />
-<meta property="og:description" content="An app to help with the Fall Festival Grange Display in Stardew Valley. It can read a save and recommend items or calculate a score from chosen items." />
+<meta property="og:title" content="Stardew Cooking Optimizer" />
+<meta property="og:description" content="Reads a Stardew Valley save and finds the cooking plan with the highest total sell price from the ingredients you own." />
 <meta property="og:image" content="https://mouseypounds.github.io/stardew-fair-helper/og-embed-image.png" />
 <meta property="twitter:image" content="https://mouseypounds.github.io/stardew-fair-helper/og-embed-image.png" />
 <meta name="theme-color" content="#ffe0b0">
@@ -15,28 +15,32 @@
 <link rel="stylesheet" type="text/css" href="./stardew-fair-helper.css" />
 <link rel="icon" type="image/png" href="./favicon_f.png" />
 
-<script src="./stardew-fair-helper.js?v=3.1"></script>
+<script src="https://cdn.jsdelivr.net/npm/highs@1.16.0/build/highs.js"></script>
+<script src="./recipe-data.js?v=3.18"></script>
+<script src="./recipe-optimizer.js?v=3.18"></script>
+<script src="./stardew-fair-helper.js?v=3.18"></script>
 
 </head>
 <body>
 <div id="header" class="panel">
-<h1>Stardew Fair Helper</h1>
+<h1>Stardew Cooking Optimizer</h1>
 <h2 id="sec_about">About</h2>
-<p>This app helps to prepare for the Grange Display at the Fall Festival in <a href="http://stardewvalley.net/">Stardew Valley</a>. It will calculate the score for manually-entered items and also search through a save file to recommend which item combination would give the highest possible score. 
-Stored items from mods will be checked and included when analyzing a save, but will generally not be selectable in the menus. All new items from version 1.4 should be supported and included in the menus. <span class="strong note">Note this means using this app could spoil some of the new content.</span>
-</p>
-<p>The app is written in plain Javascript with no external libraries; it is hosted on GitHub Pages at <a href="https://mouseypounds.github.io/stardew-fair-helper/">https://mouseypounds.github.io/stardew-fair-helper/</a> and the source code repository is <a href="https://github.com/MouseyPounds/stardew-fair-helper">https://github.com/MouseyPounds/stardew-fair-helper</a>. Please report any bugs, suggestions, or other feedback to <a href="https://community.playstarbound.com/threads/webapp-stardew-fair-helper-make-the-best-grange-display.149849/">the topic in the Chucklefish forums</a>.</p>
+<p>This app reads a <a href="http://stardewvalley.net/">Stardew Valley</a> save file and works out which dishes to cook to earn the most money from the ingredients you own (inventories and chests), using only the recipes you have learned.
+It is solved exactly as an integer linear program with <a href="https://highs.dev/">HiGHS</a>, and everything runs in your browser; the save file is never uploaded.</p>
 </div>
 
 <div id="input-container" class="panel">
 <h2 id="sec_save_file">Save File</h2>
-<p>If you would like the app to scan a save file in order to recommend what items to use for the display, you can select the save file below: <br />
-<input type="file" id="file_select" /></p>
-<p>Please use the full save file named with your farmer's name (or farm name) and an ID number (e.g. <span class="path">Fred_148093307</span>); do not use the <span class="path">SaveGameInfo</span> file as it does not contain all the necessary information.
-<p>Default save file locations are:
-<ul><li>Windows: <span class="path">%AppData%\StardewValley\Saves\</span></li>
-<li>Mac OSX &amp; Linux: <span class="path">~/.config/StardewValley/Saves/</span></li>
+<p>Choose your save file: the one named after your farm and an ID number (e.g. <span class="path">Fred_148093307</span>), not <span class="path">SaveGameInfo</span>.</p>
+<p><input type="file" id="file_select" /></p>
+<details>
+<summary>Where do I find my save?</summary>
+<ul>
+<li>Windows: <span class="path">%AppData%\StardewValley\Saves\</span> <button type="button" class="copy_path" data-path="%AppData%\StardewValley\Saves\">Copy path</button></li>
+<li>Mac OSX &amp; Linux: <span class="path">~/.config/StardewValley/Saves/</span> <button type="button" class="copy_path" data-path="~/.config/StardewValley/Saves/">Copy path</button></li>
 </ul>
+<p>Paste the path into the file picker's address or "Go to folder" box (on a Mac, press Cmd+Shift+G first).</p>
+</details>
 </div>
 
 <div id="progress-container" class="panel">
@@ -44,80 +48,18 @@ Stored items from mods will be checked and included when analyzing a save, but w
 <progress id="progress" value="0" max="100"></progress>
 </div>
 
-<div id="form-container" class="panel">
-<h2 id="sec_form">Item Input</h2>
-<p>This section will be filled in automatically when loading a save, but it can also be edited manually to experiment with
-other options or to use the app without a save. When analyzing a multiplayer save, it is assumed that all
-players are online and all players' professions are included. When manually selecting professions, the app will enforce
-the prerequisites of the base game (i.e. checking "Angler" will also check "Fisher".)</p>
-<p>Note: you cannot select the Lucky Purple Shorts as a choice and the app will ignore them when making suggestions
-since that item causes <a href="https://stardewvalleywiki.com/Stardew_Valley_Fair#Trivia.2FBugs">a special outcome with a fixed reward.</a></p>
-
-<div id="checkbox_div">
-<h3 class="form_header">Farm Settings</h3>
-<fieldset id="profit_margin_set" class="checkboxes">
-<legend>Profit Margin</legend>
-<input type="text" id="profit_margin" name="profit_margin" value="1.00" class="number"> (Enter as decimal)
-</fieldset>
-<br />
-<h3 class="form_header">Farmer Perks</h3>
-<fieldset id="perks_farming" class="checkboxes">
-<legend>Farming</legend>
-<label><input type="checkbox" name="perk_0" value="Rancher" class="perk"> Rancher (Lvl 5)</label><br />
-<label><input type="checkbox" name="perk_1" value="Tiller" class="perk"> Tiller (Lvl 5)</label><br />
-<label><input type="checkbox" name="perk_4" value="Artisan" class="perk"> Artisan (Lvl 10)</label>
-</fieldset>
-<fieldset id="perks_fishing" class="checkboxes">
-<legend>Fishing</legend>
-<label><input type="checkbox" name="perk_6" value="Fisher" class="perk"> Fisher (Lvl 5)</label><br />
-<label><input type="checkbox" name="perk_8" value="Angler" class="perk"> Angler (Lvl 10)</label>
-</fieldset>
-<fieldset id="perks_foraging" class="checkboxes">
-<legend>Foraging</legend>
-<label><input type="checkbox" name="perk_12" value="Forester" class="perk"> Forester (Lvl 5)</label><br />
-<label><input type="checkbox" name="perk_15" value="Tapper" class="perk"> Tapper (Lvl 10)</label>
-</fieldset>
-<fieldset id="perks_mining" class="checkboxes">
-<legend>Mining</legend>
-<label><input type="checkbox" name="perk_20" value="Blacksmith" class="perk"> Blacksmith (Lvl 10)</label><br />
-<label><input type="checkbox" name="perk_23" value="Gemologist" class="perk"> Gemologist (Lvl 10)</label>
-</fieldset>
-<fieldset id="perks_event" class="checkboxes">
-<legend>Special Event Perks</legend>
-<label><input type="checkbox" name="event_2120303" value="BearsKnowledge" class="perk"> Bear's Knowledge</label><br />
-<label><input type="checkbox" name="event_3910979" value="SpringOnionMastery" class="perk"> Spring Onion Mastery</label>
-</fieldset>
-</div>
-<div id="item_entry">
-</div>
+<div id="cooking-container" class="panel">
+<h2 id="sec_cooking">Cooking Optimizer</h2>
+<p id="cooking_info">Load a save to use this.</p>
+<p><label><input type="checkbox" id="count_ingredient_cost" checked /> Count ingredient cost (subtract what the ingredients would sell for)</label></p>
+<button id="cooking_button" type="button" disabled>Find best cooking plan</button>
+<div id="cooking_result"></div>
 </div>
 
-<div id="output-container" class="panel">
-<h2 id="sec_results">Expected Score</h2>
-<div id="score_summary">Load a save or select items with the form above.</div>
-<div id="debug"> </div>
-</div>
-
-<div id="changelog" class="panel">
-<noscript><span class="error">Javascript appears to be unsupported by or disabled in your browser. Stardew Fair Helper will not work without it.</span></noscript>
-<h2 id="sec_changelog">Changelog</h2>
-<ul>
-<li>16 Dec  2026 - v3.1   - Removed jQuery and Select2 dependencies (item menus are now standard dropdowns)</li>
-<li>28 Dec  2020 - v3.0   - Support for Stardew Valley 1.5</li>
-<li>24 Jul  2020 - v2.0.1 - Updated forum link in footer</li>
-<li>26 Nov  2019 - v2.0   - Support for Stardew Valley 1.4</li>
-<li>12 June 2019 - v1.1.2 - Fixed error with some item stacks being ignored</li>
-<li>12 Feb  2019 - v1.1.1 - Fixed error parsing difficulty modifier</li>
-<li>30 Jan  2019 - v1.1   - Improved support for iOS save files</li>
-<li>15 Dec  2018 - v1.0.1 - Handling mod items a bit better</li>
-<li> 2 Nov  2018 - v1.0   - Initial release</li>
-</ul>
-</div>
+<noscript><div class="panel"><span class="error">Javascript appears to be unsupported by or disabled in your browser. This app will not work without it.</span></div></noscript>
 
 <div id="footer" class="panel">
-Stardew Apps by MouseyPounds: <a href="https://mouseypounds.github.io/stardew-checkup/">Stardew Checkup</a> ||
-<a href="https://mouseypounds.github.io/stardew-predictor/">Stardew Predictor</a> || 
-<a href="https://mouseypounds.github.io/stardew-fair-helper/">Stardew Fair Helper</a>
+Acknowledgements: this site is built on top of <a href="https://github.com/MouseyPounds/stardew-fair-helper">Stardew Fair Helper</a> by MouseyPounds.
 <br />
 Other Stardew Valley resources: <a href="http://stardewvalley.net/">Website</a> || 
 <a href="http://store.steampowered.com/app/413150/Stardew_Valley/">Steam Page</a> ||
