@@ -235,7 +235,8 @@ window.onload = function () {
 			var dishCount = res.plan.reduce(function (a, p) { return a + p.count; }, 0),
 				itemCount = Object.keys(res.used).reduce(function (a, id) { return a + res.used[id]; }, 0);
 			out += '<p class="counts">Dishes cooked: <b>' + dishCount.toLocaleString() + '</b><br>Ingredients used: <b>' +
-				itemCount.toLocaleString() + '</b></p>';
+				itemCount.toLocaleString() + '</b>' +
+				(res.countIngredientCost ? '' : '<br>Ingredients cost: <b>' + res.ingredientValue.toLocaleString() + 'g</b>') + '</p>';
 		}
 		if (res.plan.length === 0) {
 			out += '<p>No learned recipe can be made with these ingredients.</p>';
@@ -245,7 +246,7 @@ window.onload = function () {
 				var ings = Object.keys(p.ingredients).sort(function (a, b) {
 					return p.ingredients[b] - p.ingredients[a] || String(objects[a].name).localeCompare(String(objects[b].name));
 				}).map(function (id) {
-					return '<a href="#' + ingIdx[id] + '">' + esc(objects[id].name) + '</a> &times;' + p.ingredients[id].toLocaleString();
+					return '<span class="nb"><a href="#' + ingIdx[id] + '">' + esc(objects[id].name) + '</a> &times;' + p.ingredients[id].toLocaleString() + '</span>';
 				}).join(', ');
 				out += '<tr id="' + p.anchor + '"><td>' + esc(p.name) + '</td><td class="num">' + p.count + '</td><td class="num">' + p.price +
 					'g</td><td class="num">' + (p.count * p.price).toLocaleString() + 'g</td><td class="ings">' + ings + '</td></tr>';
@@ -257,7 +258,7 @@ window.onload = function () {
 				return String(objects[a].name).localeCompare(String(objects[b].name));
 			}).forEach(function (id) {
 				var dishes = usedIn[id].map(function (p) {
-					return '<a href="#' + p.anchor + '">' + esc(p.name) + '</a>';
+					return '<span class="nb"><a href="#' + p.anchor + '">' + esc(p.name) + '</a></span>';
 				}).join(', ');
 				var byQ = res.usedByQuality[id] || {}, cells = '';
 				QUALITIES.forEach(function (q) {
@@ -341,6 +342,16 @@ window.onload = function () {
 	});
 
 	$id('file_select').addEventListener('change', handleFileSelect, false);
+	var spoiler = $id('spoiler');
+	function revealSpoiler() {
+		if (spoiler.className.indexOf('shown') >= 0) { return; }
+		spoiler.className += ' shown';
+		spoiler.removeAttribute('role');
+		spoiler.removeAttribute('title');
+		spoiler.innerHTML = '<a href="https://stardewvalleywiki.com/Quests#List_of_Mr._Qi\'s_Special_Orders">Qi\'s Cuisine</a>';
+	}
+	spoiler.addEventListener('click', revealSpoiler);
+	spoiler.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); revealSpoiler(); } });
 	$id('cooking_button').addEventListener('click', runCooking);
 	each(document.querySelectorAll('.copy_path'), function (btn) {
 		btn.addEventListener('click', function () {

@@ -10,13 +10,13 @@
 <meta name="author" content="MouseyPounds" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
-<link rel="stylesheet" type="text/css" href="./cooking-optimizer.css?v=3.35" />
+<link rel="stylesheet" type="text/css" href="./cooking-optimizer.css?v=3.41" />
 <link rel="icon" type="image/png" href="./favicon.png" />
 
 <script src="https://cdn.jsdelivr.net/npm/highs@1.16.0/build/highs.js"></script>
-<script src="./recipe-data.js?v=3.35"></script>
-<script src="./recipe-optimizer.js?v=3.35"></script>
-<script src="./cooking-optimizer.js?v=3.35"></script>
+<script src="./recipe-data.js?v=3.41"></script>
+<script src="./recipe-optimizer.js?v=3.41"></script>
+<script src="./cooking-optimizer.js?v=3.41"></script>
 
 </head>
 <body>
@@ -25,11 +25,12 @@
 <h2 id="sec_about">About</h2>
 <p>This app reads a <a href="http://stardewvalley.net/">Stardew Valley</a> save file and works out which dishes to cook to earn the most money from the ingredients you own (inventories and chests), using only the recipes you have learned.
 It is solved exactly as an integer linear program with <a href="https://highs.dev/">HiGHS</a>, and everything runs in your browser; the save file is never uploaded.</p>
+<p>Inspired by the <span class="spoiler" id="spoiler" role="button" tabindex="0" title="Click to reveal">Qi's Cuisine</span> quest.</p>
 </div>
 
 <div id="input-container" class="panel">
 <h2 id="sec_save_file">Save File</h2>
-<p>Choose your save file: the one named after your farm and an ID number (e.g. <span class="path">Fred_148093307</span>), not <span class="path">SaveGameInfo</span>.</p>
+<p>Choose your save file: <span class="path">FarmName_xxxxxxxx</span> (e.g. <span class="path">Fred_148093307</span>), not <span class="path">SaveGameInfo</span>.</p>
 <p><input type="file" id="file_select" /></p>
 <details>
 <summary>Where do I find my save?</summary>

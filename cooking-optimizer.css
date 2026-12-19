@@ -196,3 +196,9 @@ th.score {
 #cooking_result td.num, #cooking_result th.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 #cooking_result .qstar { vertical-align: -2px; }
 #cooking_result td.left { color: #8a7655; }
+
+.spoiler { cursor: pointer; background: #8a7655; color: #8a7655; border-radius: 3px; padding: 0 4px; }
+.spoiler a { color: inherit; }
+.spoiler.shown { background: none; color: inherit; cursor: auto; padding: 0; }
+
+.nb { white-space: nowrap; }
